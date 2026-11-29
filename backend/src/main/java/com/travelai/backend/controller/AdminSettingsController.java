@@ -19,6 +19,7 @@ public class AdminSettingsController {
 
     @GetMapping
     public ResponseEntity<?> getSettings() {
+        com.travelai.backend.security.ApiSecurity.currentActor().requireAdmin();
         return ResponseEntity.ok(service.current());
     }
 }

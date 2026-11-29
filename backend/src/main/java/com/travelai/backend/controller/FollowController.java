@@ -31,12 +31,13 @@ public class FollowController {
         this.userRepository = userRepository;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/toggle")
     public ResponseEntity<?> toggleFollow(
-            @RequestBody Map<String, Long> body
+            @RequestBody(required = false) Map<String, Long> body
     ) {
         Long followerId = ApiSecurity.currentActor().id();
-        Long followingId = body.get("followingId");
+        Long followingId = body == null ? null : body.get("followingId");
 
         if (followerId == null || followingId == null) {
             return ResponseEntity.badRequest().body(
@@ -101,6 +102,9 @@ public class FollowController {
     public ResponseEntity<?> getStats(
             @PathVariable Long userId
     ) {
+        if (userId == null || userId <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid userId"));
+        }
         Long followers =
                 followRepository.countByFollowingId(userId);
 

@@ -25,8 +25,10 @@ public class User {
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String password;
 
+    @Builder.Default
     private String role = "USER";
 
+    @Builder.Default
     private String status = "active";
 
     @Column(length = 1000)

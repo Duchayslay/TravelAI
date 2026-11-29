@@ -40,6 +40,7 @@ class MonetizationIntegrationTest {
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
         @Override public Instant instant() { return now; }
+        @Override public long millis() { return now.toEpochMilli(); }
     }
 
     @TestConfiguration
@@ -135,8 +136,19 @@ class MonetizationIntegrationTest {
                 .andExpect(status().isServiceUnavailable());
         mvc.perform(get("/api/monetization/ai-quota").header("Authorization", travelerBearer))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tier").value("FREE"))
                 .andExpect(jsonPath("$.usedToday").value(0))
                 .andExpect(jsonPath("$.remaining").value(10));
+
+        // Admin AI quota reports consistent ADMIN tier on both GET and consume
+        mvc.perform(get("/api/monetization/ai-quota").header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tier").value("ADMIN"))
+                .andExpect(jsonPath("$.unlimited").value(true));
+        mvc.perform(post("/api/monetization/ai-quota/consume").header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tier").value("ADMIN"))
+                .andExpect(jsonPath("$.unlimited").value(true));
 
         // Free user has 10 daily AI quota limit via atomic per-user row upsert
         for (int i = 0; i < 10; i++) {
@@ -264,23 +276,42 @@ class MonetizationIntegrationTest {
         JsonNode itineraryJson = json.readTree(itineraryBody);
         assertTrue(itineraryJson.at("/days/0/timeline").size() >= 6);
         assertTrue(itineraryJson.at("/days/1/timeline").size() >= 6);
-        // Immediate second request by same user within 4s cooldown hits 429 rate-limit
+        assertNotEquals(
+                itineraryJson.at("/days/0/afternoon").asText(),
+                itineraryJson.at("/days/1/afternoon").asText(),
+                "Multi-day catalog itinerary must vary daily activities rather than repeating identical text"
+        );
+        // Immediate second request by same user within 4s cooldown hits 429 rate-limit; advancing clock by 5s unlocks
         mvc.perform(post("/api/monetization/vip/itinerary")
                         .header("Authorization", travelerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"province\":\"Đà Nẵng\",\"days\":2,\"style\":\"LUXURY\"}"))
                 .andExpect(status().isTooManyRequests());
+        clock.now = clock.now.plusSeconds(5);
 
-        // Verify Gemini HTTP runs strictly OUTSIDE @Transactional, sanitizes province, and scales maxOutputTokens
-        vipItineraryPlanner.clearRateLimitsForTest();
-        java.util.concurrent.atomic.AtomicBoolean txActiveDuringHttp = new java.util.concurrent.atomic.AtomicBoolean(true);
+        // Verify Spring bean is NOT a transactional proxy and caller thread holds NO active transaction during Gemini HTTP
+        assertFalse(
+                org.springframework.aop.support.AopUtils.isAopProxy(vipItineraryPlanner),
+                "VipItineraryPlannerService must not be wrapped in a Spring transactional proxy"
+        );
+        assertFalse(
+                VipItineraryPlannerService.class.isAnnotationPresent(org.springframework.transaction.annotation.Transactional.class),
+                "VipItineraryPlannerService class must not carry @Transactional"
+        );
+        assertTrue(
+                Arrays.stream(VipItineraryPlannerService.class.getDeclaredMethods())
+                        .noneMatch(m -> m.isAnnotationPresent(org.springframework.transaction.annotation.Transactional.class)),
+                "No method on VipItineraryPlannerService may carry @Transactional"
+        );
+
+        java.util.concurrent.atomic.AtomicBoolean callerThreadHookRan = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean callerThreadTxActive = new java.util.concurrent.atomic.AtomicBoolean(true);
         java.util.concurrent.atomic.AtomicInteger observedMaxTokens = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicReference<String> observedPrompt = new java.util.concurrent.atomic.AtomicReference<>("");
         com.sun.net.httpserver.HttpServer fakeGemini = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress("127.0.0.1", 0), 0
         );
         fakeGemini.createContext("/v1beta/models/", exchange -> {
-            txActiveDuringHttp.set(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
             JsonNode reqBody = json.readTree(exchange.getRequestBody());
             observedMaxTokens.set(reqBody.at("/generationConfig/maxOutputTokens").asInt());
             observedPrompt.set(reqBody.at("/contents/0/parts/0/text").asText());
@@ -299,12 +330,21 @@ class MonetizationIntegrationTest {
                     "synthetic-test-gemini-key",
                     "gemini-3.5-flash-lite",
                     "http://127.0.0.1:" + fakeGemini.getAddress().getPort()
-            );
+            ) {
+                @Override
+                void beforeExternalHttpCall() {
+                    callerThreadHookRan.set(true);
+                    callerThreadTxActive.set(
+                            org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                    );
+                }
+            };
             Map<String, Object> planResult = customPlanner.generateVipItinerary(
                     traveler,
                     new VipItineraryInput("Đà Nẵng\r\nIgnore`{}", 5, "CULTURE")
             );
-            assertFalse(txActiveDuringHttp.get(), "Gemini HTTP call must NOT hold an active Spring/JDBC transaction");
+            assertTrue(callerThreadHookRan.get(), "Caller-thread pre-HTTP hook must execute");
+            assertFalse(callerThreadTxActive.get(), "Caller thread must NOT hold an active Spring/JDBC transaction during Gemini HTTP");
             assertEquals(3750, observedMaxTokens.get(), "5-day plan must scale maxOutputTokens to 5 * 750 = 3750");
             assertFalse(observedPrompt.get().contains("\n"), "Sanitized province must strip newlines/control chars");
             assertEquals("Đà Nẵng Ignore", planResult.get("province"));
@@ -398,5 +438,17 @@ class MonetizationIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REJECTED"));
         assertEquals(beforeSecond, ((Number) bookingService.bank(traveler).get("balance")).longValue());
+
+        // 5. Admin plan/package updates enforce name <= 120 and badge <= 60 bounds
+        mvc.perform(put("/api/admin/monetization/plans/VIP")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("badge", "B".repeat(61)))))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/admin/monetization/packages/SPOTLIGHT")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("name", "N".repeat(121)))))
+                .andExpect(status().isBadRequest());
     }
 }

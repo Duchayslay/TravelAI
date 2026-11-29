@@ -32,6 +32,54 @@ class AiControllerTest {
         verify(monetization, never()).consumeAiQuota(any());
     }
 
+    @Test void rateLimitAndUpstreamErrorsDoNotConsumeQuotaWhileSuccessConsumesOnce() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger statusToReturn = new java.util.concurrent.atomic.AtomicInteger(500);
+        com.sun.net.httpserver.HttpServer fakeGemini = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0
+        );
+        fakeGemini.createContext("/v1beta/models/", exchange -> {
+            int code = statusToReturn.get();
+            byte[] body = code == 200
+                    ? "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Xin chào Đà Nẵng\"}]}}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                    : "{\"error\":\"upstream failure\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(code, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        fakeGemini.start();
+        try {
+            MonetizationService monetization = Mockito.mock(MonetizationService.class);
+            AiController controller = new AiController(
+                    new ObjectMapper(),
+                    "synthetic-test-key",
+                    "gemini-3.5-flash-lite",
+                    monetization,
+                    "http://127.0.0.1:" + fakeGemini.getAddress().getPort()
+            );
+            var input = new AiController.ChatInput(List.of(new AiController.Turn("user", "Gợi ý lịch trình")));
+
+            // 1. Upstream 500 -> 502 Bad Gateway, must NOT consume quota
+            MockHttpServletRequest reqUser1 = new MockHttpServletRequest();
+            reqUser1.setAttribute("travelai.actor", new SessionService.Actor(101, "USER"));
+            assertEquals(502, assertThrows(ResponseStatusException.class, () -> controller.chat(input, reqUser1)).getStatusCode().value());
+            verify(monetization, never()).consumeAiQuota(any());
+
+            // 2. Immediate retry within 2s -> 429 Too Many Requests, must NOT consume quota
+            assertEquals(429, assertThrows(ResponseStatusException.class, () -> controller.chat(input, reqUser1)).getStatusCode().value());
+            verify(monetization, never()).consumeAiQuota(any());
+
+            // 3. Upstream 200 for another user -> consumes quota exactly once
+            statusToReturn.set(200);
+            MockHttpServletRequest reqUser2 = new MockHttpServletRequest();
+            reqUser2.setAttribute("travelai.actor", new SessionService.Actor(202, "USER"));
+            assertEquals("Xin chào Đà Nẵng", controller.chat(input, reqUser2).get("answer"));
+            verify(monetization, Mockito.times(1)).consumeAiQuota(any());
+        } finally {
+            fakeGemini.stop(0);
+        }
+    }
+
     @Test void voiceRequestPutsAudioFirstAndAsksForADirectAnswer() {
         var audio = new VoiceFormat.Audio("audio/webm", "QUJD");
         var parts = (List<?>) ((java.util.Map<?, ?>) AiController.voiceContents(audio).get(0)).get("parts");

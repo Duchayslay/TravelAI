@@ -96,10 +96,12 @@ function NotificationBell() {
 function AppShell() {
   const { user, loading: authLoading } = useAuth();
   const membership = useMembership();
-  const [upgradeHovered, setUpgradeHovered] = useState(false);
-  const [profileHovered, setProfileHovered] = useState(false);
+  const [upgradeHoveredPath, setUpgradeHoveredPath] = useState<string | null>(null);
+  const [profileHoveredPath, setProfileHoveredPath] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
+  const upgradeHovered = upgradeHoveredPath === pathname;
+  const profileHovered = profileHoveredPath === pathname;
   const { width } = useWindowDimensions();
   const settings = useResource<Settings>("/system-settings", 30_000);
   const maintenance =
@@ -162,28 +164,34 @@ function AppShell() {
                     </Pressable>
                   </Link>
                 ))}
-                {user && !membership.isPremium && (
+                {user && (
                   <Link href={"/subscriptions" as Href} asChild>
                     <Pressable
                       accessibilityRole="link"
-                      onHoverIn={() => setUpgradeHovered(true)}
-                      onHoverOut={() => setUpgradeHovered(false)}
-                      onFocus={() => setUpgradeHovered(true)}
-                      onBlur={() => setUpgradeHovered(false)}
+                      onHoverIn={() => setUpgradeHoveredPath(pathname)}
+                      onHoverOut={() => setUpgradeHoveredPath(null)}
+                      onFocus={() => setUpgradeHoveredPath(pathname)}
+                      onBlur={() => setUpgradeHoveredPath(null)}
                       style={StyleSheet.flatten([
                         styles.navItem,
                         pathname === "/subscriptions" && styles.navActive,
-                        upgradeHovered && styles.navVipHover,
+                        upgradeHovered &&
+                          (membership.isPremium && !membership.isVip
+                            ? styles.navPlusHover
+                            : styles.navVipHover),
                       ])}
                     >
                       <Text
                         style={[
                           styles.navText,
                           pathname === "/subscriptions" && styles.navTextActive,
-                          upgradeHovered && styles.navVipHoverText,
+                          upgradeHovered &&
+                            (membership.isPremium && !membership.isVip
+                              ? styles.navPlusHoverText
+                              : styles.navVipHoverText),
                         ]}
                       >
-                        Nâng cấp VIP
+                        {membership.isPremium ? "VIP Lounge" : "Nâng cấp VIP"}
                       </Text>
                     </Pressable>
                   </Link>
@@ -230,10 +238,10 @@ function AppShell() {
                       ? headerProfileLabel(true, membership.tier, membership.planName)
                       : "Đăng nhập"
                   }
-                  onHoverIn={() => setProfileHovered(true)}
-                  onHoverOut={() => setProfileHovered(false)}
-                  onFocus={() => setProfileHovered(true)}
-                  onBlur={() => setProfileHovered(false)}
+                  onHoverIn={() => setProfileHoveredPath(pathname)}
+                  onHoverOut={() => setProfileHoveredPath(null)}
+                  onFocus={() => setProfileHoveredPath(pathname)}
+                  onBlur={() => setProfileHoveredPath(null)}
                   style={StyleSheet.flatten([
                     styles.profileButton,
                     profileHovered &&
@@ -380,6 +388,10 @@ const styles = StyleSheet.create({
   navActive: { backgroundColor: "#e2f3fc" },
   navText: { fontSize: 14, fontWeight: "600", color: "#65718a" },
   navTextActive: { color: "#087fba" },
+  navPlusHover: {
+    backgroundColor: TIER_PALETTES.PLUS.heroBg,
+  },
+  navPlusHoverText: { color: TIER_PALETTES.PLUS.heroTitle, fontWeight: "800" },
   navVipHover: {
     backgroundColor: TIER_PALETTES.VIP.heroBg,
   },

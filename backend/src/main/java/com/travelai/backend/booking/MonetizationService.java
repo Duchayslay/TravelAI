@@ -177,6 +177,7 @@ public class MonetizationService {
         );
     }
 
+    @Transactional(readOnly = true)
     public Map<String, String> badgeForUser(Long userId) {
         if (userId == null) return Map.of("tier", "FREE", "badge", "");
         Instant now = clock.instant();
@@ -244,7 +245,7 @@ public class MonetizationService {
         return current;
     }
 
-    private static long discountedMemberPrice(long basePrice, int discountPercent) {
+    static long discountedMemberPrice(long basePrice, int discountPercent) {
         if (basePrice <= 0 || discountPercent <= 0) return Math.max(0L, basePrice);
         long discount = BigInteger.valueOf(basePrice)
                 .multiply(BigInteger.valueOf(discountPercent))
@@ -402,10 +403,6 @@ public class MonetizationService {
             );
         }
         int used = ((Number) updated.get(0)).intValue();
-        AiDailyUsage cached = em.find(AiDailyUsage.class, rowId);
-        if (cached != null) {
-            em.refresh(cached);
-        }
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("tier", "FREE");
         map.put("badge", null);
@@ -421,8 +418,9 @@ public class MonetizationService {
         AiDailyUsage usage = em.find(AiDailyUsage.class, actor.id() + ":" + today);
         int used = usage == null ? 0 : usage.usedCount;
         boolean unlimited = actor.admin() || (current != null && current.unlimitedAi);
+        String effectiveTier = current != null ? current.planCode : (actor.admin() ? "ADMIN" : "FREE");
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("tier", current == null ? "FREE" : current.planCode);
+        map.put("tier", effectiveTier);
         map.put("badge", current == null ? null : current.badge);
         map.put("unlimited", unlimited);
         map.put("usedToday", used);
@@ -769,10 +767,15 @@ public class MonetizationService {
 
     public Map<String, Object> updatePlan(SessionService.Actor actor, String code, PlanUpdateInput input) {
         actor.requireAdmin();
+        if (input == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dữ liệu cập nhật không hợp lệ.");
         ensureSeedCatalog();
         SubscriptionPlan plan = em.find(SubscriptionPlan.class, code == null ? "" : code.trim().toUpperCase(Locale.ROOT));
         if (plan == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy gói đăng ký.");
-        if (input.name() != null && !input.name().isBlank()) plan.name = input.name().trim();
+        if (input.name() != null && !input.name().isBlank()) {
+            String trimmedName = input.name().trim();
+            if (trimmedName.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tên gói tối đa 120 ký tự.");
+            plan.name = trimmedName;
+        }
         if (input.priceVnd() != null) {
             if (input.priceVnd() < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá không hợp lệ.");
             plan.priceVnd = input.priceVnd();
@@ -787,7 +790,11 @@ public class MonetizationService {
         }
         if (input.waiveFirstRescheduleFee() != null) plan.waiveFirstRescheduleFee = input.waiveFirstRescheduleFee();
         if (input.unlimitedAi() != null) plan.unlimitedAi = input.unlimitedAi();
-        if (input.badge() != null && !input.badge().isBlank()) plan.badge = input.badge().trim();
+        if (input.badge() != null && !input.badge().isBlank()) {
+            String trimmedBadge = input.badge().trim();
+            if (trimmedBadge.length() > 60) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Huy hiệu gói tối đa 60 ký tự.");
+            plan.badge = trimmedBadge;
+        }
         if (input.description() != null && !input.description().isBlank()) plan.description = input.description().trim();
         if (input.active() != null) plan.active = input.active();
         return planView(plan);
@@ -795,10 +802,15 @@ public class MonetizationService {
 
     public Map<String, Object> updatePackage(SessionService.Actor actor, String code, PackageUpdateInput input) {
         actor.requireAdmin();
+        if (input == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dữ liệu cập nhật không hợp lệ.");
         ensureSeedCatalog();
         AdPackage pkg = em.find(AdPackage.class, code == null ? "" : code.trim().toUpperCase(Locale.ROOT));
         if (pkg == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy gói quảng cáo.");
-        if (input.name() != null && !input.name().isBlank()) pkg.name = input.name().trim();
+        if (input.name() != null && !input.name().isBlank()) {
+            String trimmedName = input.name().trim();
+            if (trimmedName.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tên gói quảng cáo tối đa 120 ký tự.");
+            pkg.name = trimmedName;
+        }
         if (input.priceVnd() != null) {
             if (input.priceVnd() < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá không hợp lệ.");
             pkg.priceVnd = input.priceVnd();
@@ -959,7 +971,7 @@ public class MonetizationService {
         return m;
     }
 
-    private static String normalizeText(String input) {
+    static String normalizeText(String input) {
         if (input == null || input.isBlank()) return "";
         String decomposed = Normalizer.normalize(input.replace('đ', 'd').replace('Đ', 'D'), Normalizer.Form.NFD);
         return decomposed.replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).trim();

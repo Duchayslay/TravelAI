@@ -10,6 +10,7 @@ import {
   computeMemberPrice,
   getTierPalette,
   headerProfileLabel,
+  parseAdminVndPrice,
   prioritizeSponsoredCatalog,
   subscriptionBadgeLabel,
   timelineCategoryVisual,
@@ -90,17 +91,116 @@ test("vipTeaserPrice shows 10% Explorer VIP savings to free users", () => {
   assert.equal(teaser.savedAmount, 120_000);
 });
 
-test("_layout Link asChild children flatten array styles for Expo Router Slot", () => {
+test("parseAdminVndPrice rejects empty, decimal, formatted or negative input and accepts valid integers", () => {
+  assert.equal(parseAdminVndPrice("0"), 0);
+  assert.equal(parseAdminVndPrice("99000"), 99_000);
+  assert.equal(parseAdminVndPrice(" 249000 "), 249_000);
+  assert.equal(parseAdminVndPrice(199_000), 199_000);
+
+  for (const invalid of ["", "   ", "abc", "249,000", "99.5", "-100", null, undefined]) {
+    assert.throws(() => parseAdminVndPrice(invalid), /VND/);
+  }
+});
+
+function scanJsxOpeningTagEnd(src, startIndex) {
+  let braceDepth = 0;
+  let quote = null;
+  for (let i = startIndex; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
+    if (ch === ">" && braceDepth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function extractLinkAsChildFirstElementTags(src) {
+  const results = [];
+  const linkStartRe = /<Link\b/g;
+  let match;
+  while ((match = linkStartRe.exec(src)) !== null) {
+    const linkEnd = scanJsxOpeningTagEnd(src, match.index + 5);
+    if (linkEnd === -1) continue;
+    const linkOpenTag = src.slice(match.index, linkEnd + 1);
+    if (!/\basChild\b/.test(linkOpenTag)) continue;
+    let cursor = linkEnd + 1;
+    while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+    if (src[cursor] !== "<" || src[cursor + 1] === "/") continue;
+    const childEnd = scanJsxOpeningTagEnd(src, cursor + 1);
+    if (childEnd === -1) continue;
+    results.push(src.slice(cursor, childEnd + 1));
+  }
+  return results;
+}
+
+function collectTsxFiles(dirPath) {
+  const files = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) files.push(...collectTsxFiles(full));
+    else if (entry.isFile() && entry.name.endsWith(".tsx")) files.push(full);
+  }
+  return files;
+}
+
+test("Link asChild children flatten array styles even when arrow props precede style", () => {
+  // Guard the parser itself against arrow-function false positives:
+  const syntheticBad = `
+    <Link href="/subscriptions" asChild>
+      <Pressable
+        onHoverIn={() => setUpgradeHovered(true)}
+        style={[styles.navItem, styles.navActive]}
+      >
+        <Text>VIP</Text>
+      </Pressable>
+    </Link>
+  `;
+  const syntheticExtracted = extractLinkAsChildFirstElementTags(syntheticBad);
+  assert.equal(syntheticExtracted.length, 1);
+  assert.equal(/style=\{\s*\[/.test(syntheticExtracted[0]), true);
+
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  const layoutSrc = fs.readFileSync(path.join(dir, "../src/app/_layout.tsx"), "utf8");
-  const asChildBlocks = layoutSrc.match(/<Link[^>]*asChild[^>]*>\s*<Pressable[\s\S]*?>/g) ?? [];
-  assert.ok(asChildBlocks.length >= 2);
-  for (const block of asChildBlocks) {
-    assert.equal(
-      /style=\{\s*\[/.test(block),
-      false,
-      `Found unflattened array style on Link asChild child:\n${block}`,
-    );
+  const srcRoot = path.join(dir, "../src");
+  const layoutSrc = fs.readFileSync(path.join(srcRoot, "app/_layout.tsx"), "utf8");
+  const layoutBlocks = extractLinkAsChildFirstElementTags(layoutSrc);
+  assert.ok(layoutBlocks.length >= 6);
+  const hoverBlocksWithStyle = layoutBlocks.filter(
+    (b) => b.includes("onHoverIn={() =>") && b.includes("style="),
+  );
+  assert.ok(
+    hoverBlocksWithStyle.length >= 2,
+    "Scanner must read past onHoverIn={() => ...} to reach style=... on header buttons",
+  );
+
+  for (const file of collectTsxFiles(srcRoot)) {
+    const content = fs.readFileSync(file, "utf8");
+    for (const block of extractLinkAsChildFirstElementTags(content)) {
+      assert.equal(
+        /style=\{\s*\[/.test(block),
+        false,
+        `Found unflattened array style on Link asChild child in ${path.relative(srcRoot, file)}:\n${block}`,
+      );
+    }
   }
 });
 

@@ -107,13 +107,26 @@ export default function RecognitionScreen() {
     setPlaceQuery("");
     const timeout = setTimeout(() => controller.abort(), 90_000);
     try {
-      if (sessionToken()) {
+      const hasSession = Boolean(sessionToken());
+      let quotaUnlimited = false;
+      if (hasSession) {
+        const quota = await api<AiQuotaStatus>("/monetization/ai-quota", {
+          signal: controller.signal,
+        });
+        quotaUnlimited = quota.unlimited;
+        if (!quota.unlimited && (quota.remaining ?? 0) <= 0) {
+          throw new Error(
+            `Bạn đã dùng hết ${quota.dailyLimit ?? 10} lượt AI miễn phí hôm nay. Nâng cấp gói TravelAI Plus hoặc Explorer VIP để mở không giới hạn.`,
+          );
+        }
+      }
+      const response = await recognizeImage(uri, controller.signal);
+      if (hasSession && !quotaUnlimited) {
         await api<AiQuotaStatus>("/monetization/ai-quota/consume", {
           method: "POST",
           signal: controller.signal,
         });
       }
-      const response = await recognizeImage(uri, controller.signal);
       if (!controller.signal.aborted) {
         setResult(response);
         const suggestion = suggestedPlaceQuery(response);

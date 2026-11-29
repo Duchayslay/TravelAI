@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static com.travelai.backend.booking.BookingContracts.*;
 
@@ -15,14 +16,9 @@ public class MonetizationController {
     private final MonetizationService service;
     private final VipItineraryPlannerService planner;
 
-    public MonetizationController(MonetizationService service) {
-        this(service, null);
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
     public MonetizationController(MonetizationService service, VipItineraryPlannerService planner) {
-        this.service = service;
-        this.planner = planner;
+        this.service = Objects.requireNonNull(service, "MonetizationService must not be null");
+        this.planner = Objects.requireNonNull(planner, "VipItineraryPlannerService must not be null");
     }
 
     @GetMapping("/api/monetization/catalog")

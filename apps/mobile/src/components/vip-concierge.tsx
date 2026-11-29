@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Speech from "expo-speech";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import {
   Card,
@@ -49,11 +49,21 @@ export function VipConcierge({ defaultProvince = "Đà Nẵng" }: { defaultProvi
   const membership = useMembership();
   const palette = getTierPalette(membership.tier);
   const action = useAction();
-  const [province, setProvince] = useState(defaultProvince);
+  const [provinceState, setProvinceState] = useState<{ base: string; value: string } | null>(null);
+  const province =
+    provinceState && provinceState.base === defaultProvince ? provinceState.value : defaultProvince;
+  const setProvince = (value: string) => setProvinceState({ base: defaultProvince, value });
   const [days, setDays] = useState(3);
   const [style, setStyle] = useState("LUXURY");
   const [plan, setPlan] = useState<VipItineraryResponse | null>(null);
   const [activeDayIndex, setActiveDayIndex] = useState(0);
+
+  useEffect(
+    () => () => {
+      void Speech.stop();
+    },
+    [],
+  );
 
   if (!membership.isPremium) {
     const freeHero = TIER_PALETTES.FREE;

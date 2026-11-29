@@ -24,16 +24,34 @@ public class AiController {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final String key;
     private final String model;
+    private final String geminiBaseUrl;
     private final com.travelai.backend.booking.MonetizationService monetization;
     private final Map<Long, Long> lastRequest = new ConcurrentHashMap<>();
     public AiController(ObjectMapper json, String key, String model) {
-        this(json, key, model, null);
+        this(json, key, model, null, "https://generativelanguage.googleapis.com");
+    }
+    public AiController(ObjectMapper json, String key, String model,
+                        com.travelai.backend.booking.MonetizationService monetization) {
+        this(json, key, model, monetization, "https://generativelanguage.googleapis.com");
+    }
+    public AiController(ObjectMapper json, String key, String model,
+                        com.travelai.backend.booking.MonetizationService monetization,
+                        String geminiBaseUrl) {
+        this.json = json;
+        this.key = key == null ? "" : key.trim();
+        this.model = model == null ? "" : model.trim();
+        this.monetization = monetization;
+        String base = (geminiBaseUrl == null || geminiBaseUrl.isBlank())
+                ? "https://generativelanguage.googleapis.com"
+                : geminiBaseUrl.trim();
+        this.geminiBaseUrl = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
     }
     @org.springframework.beans.factory.annotation.Autowired
-    public AiController(ObjectMapper json, @Value("${GEMINI_API_KEY:}") String key,
+    public AiController(@Value("${GEMINI_API_KEY:}") String key,
                         @Value("${GEMINI_MODEL:gemini-3.5-flash-lite}") String model,
+                        ObjectMapper json,
                         @org.springframework.beans.factory.annotation.Autowired(required = false) com.travelai.backend.booking.MonetizationService monetization) {
-        this.json = json; this.key = key.trim(); this.model = model.trim(); this.monetization = monetization;
+        this(json, key, model, monetization, "https://generativelanguage.googleapis.com");
     }
     public record Turn(String role, String text) {}
     public record ChatInput(List<Turn> messages) {}
@@ -83,15 +101,22 @@ public class AiController {
     private Map<String,String> generate(long userId,List<Map<String,Object>> contents) {
         validateProviderReady();
         long now = System.currentTimeMillis();
-        Long before = lastRequest.put(userId, now);
-        if (before != null && now - before < 2000) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Vui lòng chờ trước khi gửi tiếp.");
+        boolean[] throttled = {false};
+        lastRequest.compute(userId, (id, before) -> {
+            if (before != null && now - before < 2000) {
+                throttled[0] = true;
+                return before;
+            }
+            return now;
+        });
+        if (throttled[0]) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Vui lòng chờ trước khi gửi tiếp.");
         if (lastRequest.size() > 10000) lastRequest.entrySet().removeIf(entry -> now - entry.getValue() > 3600000);
         try {
             Map<String, Object> payload = Map.of(
                 "systemInstruction", Map.of("parts", List.of(Map.of("text", "Bạn là trợ lý du lịch TravelAI. Trả lời bằng tiếng Việt; không tự bịa giá, ưu đãi, lịch hay tình trạng đặt chỗ. Nói rõ khi không chắc. Không yêu cầu thông tin thẻ ngân hàng."))),
                 "contents", contents,
                 "generationConfig", Map.of("maxOutputTokens", 1024));
-            HttpRequest outgoing = HttpRequest.newBuilder(URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"))
+            HttpRequest outgoing = HttpRequest.newBuilder(URI.create(geminiBaseUrl + "/v1beta/models/" + model + ":generateContent"))
                 .timeout(Duration.ofSeconds(45)).header("x-goog-api-key", key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             HttpResponse<String> response = client.send(outgoing, HttpResponse.BodyHandlers.ofString());

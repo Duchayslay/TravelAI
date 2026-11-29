@@ -75,9 +75,21 @@ export default function SubscriptionsScreen() {
   const current = summary.data?.currentSubscription;
   const quota = summary.data?.aiQuota;
   const targetOptions = (targetKind === "TOUR" ? tours.data : hotels.data) || [];
-  const chosenPlan = catalog.data?.subscriptionPlans.find((p) => p.code === selectedPlan);
+
+  const plans = catalog.data?.subscriptionPlans;
+  const pkgs = catalog.data?.adPackages;
+  const activePlanCode =
+    plans && plans.length > 0 && !plans.some((p) => p.code === selectedPlan)
+      ? plans[0].code
+      : selectedPlan;
+  const activePackageCode =
+    pkgs && pkgs.length > 0 && !pkgs.some((p) => p.code === selectedPackage)
+      ? pkgs[0].code
+      : selectedPackage;
+
+  const chosenPlan = plans?.find((p) => p.code === activePlanCode);
   const chosenPlanPalette = getTierPalette(chosenPlan?.code);
-  const chosenPkg = catalog.data?.adPackages.find((p) => p.code === selectedPackage);
+  const chosenPkg = pkgs?.find((p) => p.code === activePackageCode);
 
   async function handleBuySubscription() {
     if (!chosenPlan || !confirmed || !cardId || !cvv) return;
@@ -339,7 +351,7 @@ export default function SubscriptionsScreen() {
 
             {/* PLUS & VIP TIER CARDS */}
             {catalog.data?.subscriptionPlans.map((plan) => {
-              const isSelected = selectedPlan === plan.code;
+              const isSelected = activePlanCode === plan.code;
               const p = getTierPalette(plan.code);
               const isCurrentTier = membership.tier === plan.code;
               return (
@@ -603,7 +615,7 @@ export default function SubscriptionsScreen() {
             <Text style={ui.label}>1. Chọn gói vị trí hiển thị</Text>
             <View style={{ gap: 10 }}>
               {catalog.data?.adPackages.map((pkg) => {
-                const isSelected = selectedPackage === pkg.code;
+                const isSelected = activePackageCode === pkg.code;
                 return (
                   <Pressable
                     key={pkg.code}

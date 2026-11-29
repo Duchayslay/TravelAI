@@ -179,17 +179,29 @@ class DetectionApiTest(unittest.TestCase):
     def test_home_returns_json_by_default_and_html_for_browser_accept(self):
         json_resp = self.client.get("/", headers={"Accept": "application/json"})
         self.assertEqual(200, json_resp.status_code)
-        self.assertEqual("TravelAI AI Service Running", json_resp.json()["message"])
+        payload = json_resp.json()
+        self.assertEqual("TravelAI AI Service Running", payload["message"])
+        self.assertIn("availableSamples", payload)
+        self.assertIsInstance(payload["availableSamples"], list)
+        for sample in payload["availableSamples"]:
+            sample_resp = self.client.get(f"/samples/{sample['filename']}")
+            self.assertEqual(200, sample_resp.status_code, f"Listed sample {sample['filename']} must exist and return 200")
 
         html_resp = self.client.get("/", headers={"Accept": "text/html"})
         self.assertEqual(200, html_resp.status_code)
         self.assertIn("text/html", html_resp.headers["content-type"])
         self.assertIn("TravelAI Landmark Vision", html_resp.text)
 
-    def test_ui_endpoint_serves_demo_interface(self):
+    def test_ui_endpoint_avoids_hardcoded_onnx_badge_dead_samples_and_root_relative_fetches(self):
         resp = self.client.get("/ui")
         self.assertEqual(200, resp.status_code)
         self.assertIn("TravelAI Landmark Vision", resp.text)
+        self.assertIn("Đang kiểm tra trạng thái mô hình...", resp.text)
+        self.assertNotIn("benThanh.jpeg", resp.text)
+        self.assertNotIn("fetch('/detect'", resp.text)
+        self.assertNotIn("fetch('/samples/", resp.text)
+        self.assertIn("URL.revokeObjectURL", resp.text)
+        self.assertIn("resolveServiceUrl(", resp.text)
 
     def test_sample_image_endpoint_blocks_non_image_files(self):
         self.assertEqual(404, self.client.get("/samples/main.py").status_code)

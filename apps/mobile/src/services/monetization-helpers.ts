@@ -276,3 +276,17 @@ export function vipTeaserPrice(price: number, vipPercent = 10) {
     vipPercent,
   };
 }
+
+export function parseAdminVndPrice(raw: string | number | null | undefined): number {
+  const text = String(raw ?? "").trim();
+  if (!text || !/^\d+$/.test(text)) {
+    throw new Error(
+      "Vui lòng nhập mức giá VND nguyên không âm hợp lệ (chỉ gồm chữ số, ví dụ 99000).",
+    );
+  }
+  const parsed = Number(text);
+  if (!Number.isInteger(parsed) || !Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error("Mức giá VND vượt giới hạn cho phép hoặc không hợp lệ.");
+  }
+  return parsed;
+}

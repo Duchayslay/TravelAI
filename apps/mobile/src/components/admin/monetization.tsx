@@ -12,7 +12,7 @@ import {
 } from "@/components/ui";
 import { useResource } from "@/hooks/use-resource";
 import { api } from "@/services/api";
-import { calculateCtrPercent } from "@/services/monetization-helpers";
+import { calculateCtrPercent, parseAdminVndPrice } from "@/services/monetization-helpers";
 import type { AdminMonetizationOverview } from "@/services/types";
 
 export function AdminMonetization() {
@@ -152,8 +152,9 @@ export function AdminMonetization() {
                     disabled={action.busy}
                     onPress={() =>
                       action.run(async () => {
-                        const parsed = Number(planPrices[plan.code] ?? plan.priceVnd);
-                        await api(`/admin/monetization/plans/${plan.code}`, {
+                        const raw = planPrices[plan.code] ?? String(plan.priceVnd);
+                        const parsed = parseAdminVndPrice(raw);
+                        await api(`/admin/monetization/plans/${encodeURIComponent(plan.code)}`, {
                           method: "PUT",
                           body: { priceVnd: parsed },
                         });
@@ -167,7 +168,7 @@ export function AdminMonetization() {
                     disabled={action.busy}
                     onPress={() =>
                       action.run(async () => {
-                        await api(`/admin/monetization/plans/${plan.code}`, {
+                        await api(`/admin/monetization/plans/${encodeURIComponent(plan.code)}`, {
                           method: "PUT",
                           body: { active: !plan.active },
                         });
@@ -205,8 +206,9 @@ export function AdminMonetization() {
                     disabled={action.busy}
                     onPress={() =>
                       action.run(async () => {
-                        const parsed = Number(pkgPrices[pkg.code] ?? pkg.priceVnd);
-                        await api(`/admin/monetization/packages/${pkg.code}`, {
+                        const raw = pkgPrices[pkg.code] ?? String(pkg.priceVnd);
+                        const parsed = parseAdminVndPrice(raw);
+                        await api(`/admin/monetization/packages/${encodeURIComponent(pkg.code)}`, {
                           method: "PUT",
                           body: { priceVnd: parsed },
                         });
@@ -220,7 +222,7 @@ export function AdminMonetization() {
                     disabled={action.busy}
                     onPress={() =>
                       action.run(async () => {
-                        await api(`/admin/monetization/packages/${pkg.code}`, {
+                        await api(`/admin/monetization/packages/${encodeURIComponent(pkg.code)}`, {
                           method: "PUT",
                           body: { active: !pkg.active },
                         });

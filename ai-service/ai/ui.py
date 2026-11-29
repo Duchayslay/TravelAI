@@ -33,9 +33,9 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
         </div>
       </div>
       <div class="flex items-center space-x-2">
-        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          ONNX Model Ready
+        <span id="modelStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700">
+          <span id="modelStatusDot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+          <span id="modelStatusText">Đang kiểm tra trạng thái mô hình...</span>
         </span>
       </div>
     </div>
@@ -79,28 +79,12 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
             </div>
           </div>
 
-          <!-- Sample Quick Pick Buttons -->
-          <div class="mt-4">
+          <!-- Sample Quick Pick Buttons (populated dynamically from real files verified by GET /) -->
+          <div id="sampleSection" class="mt-4 hidden">
             <label class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2 block">
-              💡 Thử nhanh các địa danh trong Model train (14 danh thắng):
+              💡 Thử nhanh ảnh mẫu có sẵn trên hệ thống:
             </label>
-            <div class="flex flex-wrap gap-2" id="sampleContainer">
-              <button onclick="loadSample('benThanh.jpeg', 'Chợ Bến Thành')" class="px-3 py-1.5 bg-emerald-950/40 hover:bg-emerald-900/60 hover:border-emerald-500 border border-emerald-700/60 text-xs rounded-lg transition text-emerald-200 flex items-center gap-1">
-                <span>🏛️</span> Chợ Bến Thành
-              </button>
-              <button onclick="loadSample('test1.jpeg', 'Nhà thờ Đức Bà')" class="px-3 py-1.5 bg-emerald-950/40 hover:bg-emerald-900/60 hover:border-emerald-500 border border-emerald-700/60 text-xs rounded-lg transition text-emerald-200 flex items-center gap-1">
-                <span>⛪</span> Nhà thờ Đức Bà
-              </button>
-              <button onclick="loadSample('test5.jpeg', 'Chùa Thiên Mụ')" class="px-3 py-1.5 bg-emerald-950/40 hover:bg-emerald-900/60 hover:border-emerald-500 border border-emerald-700/60 text-xs rounded-lg transition text-emerald-200 flex items-center gap-1">
-                <span>🛕</span> Chùa Thiên Mụ
-              </button>
-              <button onclick="loadSample('thap.jpeg', 'Tháp Eiffel')" class="px-3 py-1.5 bg-slate-700/60 hover:bg-sky-600/40 hover:border-sky-500 border border-slate-600 text-xs rounded-lg transition text-slate-300 flex items-center gap-1">
-                <span>🗼</span> Tháp Eiffel (Cloud)
-              </button>
-              <button onclick="loadSample('berlin.jpeg', 'Berlin Cathedral')" class="px-3 py-1.5 bg-slate-700/60 hover:bg-sky-600/40 hover:border-sky-500 border border-slate-600 text-xs rounded-lg transition text-slate-300 flex items-center gap-1">
-                <span>🏰</span> Berlin (Cloud)
-              </button>
-            </div>
+            <div class="flex flex-wrap gap-2" id="sampleContainer"></div>
           </div>
 
           <!-- Analyze & Cancel Action Buttons -->
@@ -221,6 +205,7 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
 
   <script>
     let currentBlob = null;
+    let currentObjectUrl = null;
     let activeAbortController = null;
 
     const fileInput = document.getElementById('fileInput');
@@ -233,11 +218,84 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
     const btnCancelText = document.getElementById('btnCancelText');
     const laserScan = document.getElementById('laserScan');
 
+    function resolveServiceUrl(subpath) {
+      const clean = String(subpath || '').replace(/^\\/+/, '');
+      const pathname = window.location.pathname || '/';
+      const base = pathname.replace(/\\/ui\\/?$/, '').replace(/\\/+$/, '');
+      const rootPrefix = (base || '') + '/';
+      return clean ? rootPrefix + clean : rootPrefix;
+    }
+
+    function revokeCurrentPreviewUrl() {
+      if (currentObjectUrl) {
+        URL.revokeObjectURL(currentObjectUrl);
+        currentObjectUrl = null;
+      }
+    }
+
+    window.addEventListener('beforeunload', revokeCurrentPreviewUrl);
+
+    async function initServiceStatus() {
+      const badge = document.getElementById('modelStatusBadge');
+      const dot = document.getElementById('modelStatusDot');
+      const label = document.getElementById('modelStatusText');
+      const sampleSection = document.getElementById('sampleSection');
+      const sampleContainer = document.getElementById('sampleContainer');
+      try {
+        const res = await fetch(resolveServiceUrl(''), {
+          headers: { 'Accept': 'application/json' }
+        });
+        if (!res.ok) throw new Error('status ' + res.status);
+        const info = await res.json();
+        const onnxReady = Boolean(info && info.localLandmarkModel && info.localLandmarkModel.available);
+        const visionReady = Boolean(info && info.googleVisionConfigured);
+        if (onnxReady) {
+          badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+          dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+          label.textContent = 'ONNX Model Ready';
+        } else if (visionReady) {
+          badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-sky-500/10 text-sky-300 border border-sky-500/20';
+          dot.className = 'w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse';
+          label.textContent = 'Google Vision Ready (ONNX Off)';
+        } else {
+          badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20';
+          dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+          label.textContent = 'Chưa bật mô hình nhận diện';
+        }
+
+        sampleContainer.replaceChildren();
+        const samples = Array.isArray(info && info.availableSamples) ? info.availableSamples : [];
+        if (samples.length > 0) {
+          samples.forEach((item) => {
+            if (!item || !item.filename) return;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'px-3 py-1.5 bg-emerald-950/40 hover:bg-emerald-900/60 hover:border-emerald-500 border border-emerald-700/60 text-xs rounded-lg transition text-emerald-200 flex items-center gap-1';
+            const iconSpan = document.createElement('span');
+            iconSpan.textContent = String(item.icon || '🏛️');
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = String(item.label || item.filename);
+            btn.appendChild(iconSpan);
+            btn.appendChild(nameSpan);
+            btn.addEventListener('click', () => loadSample(String(item.filename)));
+            sampleContainer.appendChild(btn);
+          });
+          sampleSection.classList.remove('hidden');
+        } else {
+          sampleSection.classList.add('hidden');
+        }
+      } catch (_err) {
+        badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400 border border-slate-700';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-slate-500';
+        label.textContent = 'Không đọc được trạng thái mô hình';
+      }
+    }
+
     fileInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (file) {
         currentBlob = file;
-        showPreview(URL.createObjectURL(file));
+        showPreviewFromBlob(file);
       }
     });
 
@@ -246,8 +304,10 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
       resetAll();
     });
 
-    function showPreview(url) {
-      previewImg.src = url;
+    function showPreviewFromBlob(blobOrFile) {
+      revokeCurrentPreviewUrl();
+      currentObjectUrl = URL.createObjectURL(blobOrFile);
+      previewImg.src = currentObjectUrl;
       uploadPrompt.classList.add('hidden');
       previewContainer.classList.remove('hidden');
       btnAnalyze.disabled = false;
@@ -260,6 +320,8 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
         activeAbortController.abort();
         activeAbortController = null;
       }
+      revokeCurrentPreviewUrl();
+      previewImg.removeAttribute('src');
       currentBlob = null;
       fileInput.value = '';
       previewContainer.classList.add('hidden');
@@ -290,13 +352,13 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
       resetAll();
     }
 
-    async function loadSample(filename, name) {
+    async function loadSample(filename) {
       try {
-        const res = await fetch('/samples/' + encodeURIComponent(filename));
+        const res = await fetch(resolveServiceUrl('samples/' + encodeURIComponent(filename)));
         if (!res.ok) throw new Error('Không tải được ảnh mẫu');
         const blob = await res.blob();
         currentBlob = new File([blob], filename, { type: blob.type || 'image/jpeg' });
-        showPreview(URL.createObjectURL(blob));
+        showPreviewFromBlob(blob);
         analyzeImage();
       } catch (err) {
         showErrorBanner('Lỗi tải ảnh mẫu: ' + err.message);
@@ -320,7 +382,7 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
       formData.append('consent', 'true');
 
       try {
-        const resp = await fetch('/detect', {
+        const resp = await fetch(resolveServiceUrl('detect'), {
           method: 'POST',
           body: formData,
           signal: activeAbortController.signal
@@ -460,6 +522,8 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
       const box = document.getElementById('rawJsonBox');
       box.classList.toggle('hidden');
     }
+
+    void initServiceStatus();
   </script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { createContext, useContext, type PropsWithChildren } from "react";
+import { createContext, useContext, useMemo, type PropsWithChildren } from "react";
 import { useAuth } from "@/context/auth";
 import { useResource } from "@/hooks/use-resource";
 import type { MonetizationSummary } from "@/services/types";
@@ -49,21 +49,24 @@ export function MembershipProvider({ children }: PropsWithChildren) {
   const active = sub?.status === "ACTIVE" && sub.planCode !== "FREE";
   const tier = active ? sub.planCode : "FREE";
 
-  const value: MembershipContextValue = {
-    summary: user ? resource.data : null,
-    loading: resource.loading,
-    tier,
-    planName: active ? sub.planName : "Cơ Bản (Free)",
-    badge: active ? sub.badge : null,
-    discountPercent: active ? sub.discountPercent : 0,
-    waiveFirstRescheduleFee: Boolean(active && sub.waiveFirstRescheduleFee),
-    unlimitedAi: Boolean(active && sub.unlimitedAi),
-    isPremium: Boolean(active),
-    isVip: Boolean(active && tier === "VIP"),
-    totalSavedVnd: user ? resource.data?.totalBookingSavedVnd || 0 : 0,
-    expiresAt: active ? sub.expiresAt || null : null,
-    reloadMembership: resource.reload,
-  };
+  const value = useMemo<MembershipContextValue>(
+    () => ({
+      summary: user ? resource.data : null,
+      loading: resource.loading,
+      tier,
+      planName: active && sub ? sub.planName : "Cơ Bản (Free)",
+      badge: active && sub ? sub.badge : null,
+      discountPercent: active && sub ? sub.discountPercent : 0,
+      waiveFirstRescheduleFee: Boolean(active && sub?.waiveFirstRescheduleFee),
+      unlimitedAi: Boolean(active && sub?.unlimitedAi),
+      isPremium: Boolean(active),
+      isVip: Boolean(active && tier === "VIP"),
+      totalSavedVnd: user ? resource.data?.totalBookingSavedVnd || 0 : 0,
+      expiresAt: active && sub ? sub.expiresAt || null : null,
+      reloadMembership: resource.reload,
+    }),
+    [user, resource.data, resource.loading, resource.reload, active, tier, sub],
+  );
 
   return (
     <MembershipContext.Provider value={value}>

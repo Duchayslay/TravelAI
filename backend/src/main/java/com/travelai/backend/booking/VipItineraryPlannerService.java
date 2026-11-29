@@ -11,12 +11,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -25,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static com.travelai.backend.booking.BookingContracts.VipItineraryInput;
 import static com.travelai.backend.booking.BookingPolicies.VIETNAM;
+import static com.travelai.backend.booking.MonetizationService.discountedMemberPrice;
+import static com.travelai.backend.booking.MonetizationService.normalizeText;
 
 /**
  * Generates VIP member itineraries strictly outside @Transactional boundaries so external
@@ -92,11 +92,21 @@ public class VipItineraryPlannerService {
         lastRequest.clear();
     }
 
+    void beforeExternalHttpCall() {
+        // Package-private hook allowing tests to inspect caller-thread state before external HTTP I/O
+    }
+
     private void enforceRateLimit(long userId) {
-        long nowMs = System.currentTimeMillis();
-        Long previous = lastRequest.put(userId, nowMs);
-        if (previous != null && nowMs - previous < MIN_INTERVAL_MS) {
-            lastRequest.put(userId, previous);
+        long nowMs = clock.millis();
+        boolean[] throttled = {false};
+        lastRequest.compute(userId, (id, previous) -> {
+            if (previous != null && nowMs - previous < MIN_INTERVAL_MS) {
+                throttled[0] = true;
+                return previous;
+            }
+            return nowMs;
+        });
+        if (throttled[0]) {
             throw new ResponseStatusException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "Vui lòng chờ ít giây trước khi tạo lại lịch trình VIP."
@@ -206,13 +216,13 @@ public class VipItineraryPlannerService {
         try {
             String placeList = matchedPlaces.isEmpty()
                     ? "Các danh thắng nổi tiếng tại " + province
-                    : String.join(", ", matchedPlaces.stream().limit(8).map(MonetizationService.PlaceSnap::name).toList());
+                    : String.join(", ", matchedPlaces.stream().limit(8).map(p -> sanitizeProvince(p.name())).toList());
             String tourList = matchedTours.isEmpty()
                     ? "Chưa có tour cố định"
-                    : String.join(", ", matchedTours.stream().limit(4).map(MonetizationService.TourSnap::name).toList());
+                    : String.join(", ", matchedTours.stream().limit(4).map(t -> sanitizeProvince(t.name())).toList());
             String hotelList = matchedHotels.isEmpty()
                     ? "Khách sạn trung tâm " + province
-                    : String.join(", ", matchedHotels.stream().limit(4).map(MonetizationService.HotelSnap::name).toList());
+                    : String.join(", ", matchedHotels.stream().limit(4).map(h -> sanitizeProvince(h.name())).toList());
 
             int stopsPerDay = daysCount >= 4 ? 5 : 6;
             int maxOutputTokens = Math.min(4096, Math.max(2048, daysCount * 750));
@@ -240,6 +250,7 @@ public class VipItineraryPlannerService {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)))
                     .build();
+            beforeExternalHttpCall();
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 log.warn("Gemini VIP itinerary returned HTTP {} for user {}; falling back to catalog planner", res.statusCode(), userId);
@@ -285,14 +296,17 @@ public class VipItineraryPlannerService {
                     String placeLabel = safeSlice(sn.path("placeLabel").asText(province), 60);
                     stops.add(timelineStop(time, cat, title, subtitle, placeLabel));
                 }
+                int morningSecondIdx = stops.size() <= 4 ? 1 : 2;
+                int afternoonIdx = stops.size() <= 4 ? 2 : 3;
+                int eveningIdx = stops.size() - 1;
                 LocalDate date = startDay.plusDays(i);
                 Map<String, Object> dayMap = new LinkedHashMap<>();
                 dayMap.put("day", i + 1);
                 dayMap.put("dateLabel", date.getDayOfMonth() + " thg " + date.getMonthValue());
                 dayMap.put("title", safeSlice(dn.path("title").asText("Ngày " + (i + 1) + " tại " + province + " · " + styleName), 120));
-                dayMap.put("morning", stops.get(0).get("time") + " " + stops.get(0).get("title") + " · " + stops.get(Math.min(2, stops.size() - 1)).get("title"));
-                dayMap.put("afternoon", stops.get(Math.min(3, stops.size() - 1)).get("time") + " " + stops.get(Math.min(3, stops.size() - 1)).get("title"));
-                dayMap.put("evening", stops.get(stops.size() - 1).get("time") + " " + stops.get(stops.size() - 1).get("title"));
+                dayMap.put("morning", stops.get(0).get("time") + " " + stops.get(0).get("title") + " · " + stops.get(morningSecondIdx).get("title"));
+                dayMap.put("afternoon", stops.get(afternoonIdx).get("time") + " " + stops.get(afternoonIdx).get("title"));
+                dayMap.put("evening", stops.get(eveningIdx).get("time") + " " + stops.get(eveningIdx).get("title"));
                 dayMap.put("timeline", stops);
                 parsed.add(dayMap);
             }
@@ -514,16 +528,6 @@ public class VipItineraryPlannerService {
         return dayPlans;
     }
 
-    private static long discountedMemberPrice(long basePrice, int discountPercent) {
-        if (basePrice <= 0 || discountPercent <= 0) return Math.max(0L, basePrice);
-        long discount = BigInteger.valueOf(basePrice)
-                .multiply(BigInteger.valueOf(discountPercent))
-                .add(BigInteger.valueOf(50))
-                .divide(BigInteger.valueOf(100))
-                .longValueExact();
-        return Math.max(0L, Math.subtractExact(basePrice, discount));
-    }
-
     private static Map<String, Object> timelineStop(
             String time,
             String category,
@@ -544,12 +548,6 @@ public class VipItineraryPlannerService {
         if (text == null) return "";
         String trimmed = text.trim();
         return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen);
-    }
-
-    private static String normalizeText(String input) {
-        if (input == null || input.isBlank()) return "";
-        String decomposed = Normalizer.normalize(input.replace('đ', 'd').replace('Đ', 'D'), Normalizer.Form.NFD);
-        return decomposed.replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).trim();
     }
 
     private static String[][] regionalMealsFor(String normProv, String province) {

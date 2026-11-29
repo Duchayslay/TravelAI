@@ -28,14 +28,17 @@ public class RatingController {
     @Transactional
     public Map<String,Object> create(HttpServletRequest request, @RequestBody RatingInput input) {
         long actor = ApiSecurity.actor(request).id();
-        if (input == null || input.bookingId() == null || input.stars() < 1 || input.stars() > 5 || input.comment() == null || input.comment().trim().isEmpty() || input.comment().length() > 3000)
+        if (input == null || input.bookingId() == null || input.stars() < 1 || input.stars() > 5 || input.comment() == null)
+            throw bad("Cần chọn 1–5 sao và nhập nội dung tối đa 3000 ký tự.");
+        String cleanComment = input.comment().replace("\r\n", "\n").replaceAll("[\\p{Cntrl}&&[^\\n\\t]]+", " ").trim();
+        if (cleanComment.isEmpty() || cleanComment.length() > 3000)
             throw bad("Cần chọn 1–5 sao và nhập nội dung tối đa 3000 ký tự.");
         validateImage(input.image());
         em.createNativeQuery("insert into booking_barrier(id) values (1) on conflict do nothing").executeUpdate();
         em.createNativeQuery("select id from booking_barrier where id=1 for update").getSingleResult();
         Reservation booking = em.find(Reservation.class, input.bookingId(), LockModeType.PESSIMISTIC_WRITE);
         if (booking == null || booking.ownerId != actor) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy đặt chỗ của bạn.");
-        if (!"CONFIRMED".equals(booking.status)) throw conflict("Chỉ đặt chỗ đã xác nhận và hoàn tất mới có thể đánh giá.");
+        if (!Set.of("CONFIRMED", "RESCHEDULED").contains(booking.status)) throw conflict("Chỉ đặt chỗ đã xác nhận và hoàn tất mới có thể đánh giá.");
         Itinerary itinerary;
         try { itinerary=json.readValue(booking.itinerary,Itinerary.class); } catch (Exception e) { throw conflict("Không xác định được lịch trình đặt chỗ."); }
         Instant now=clock.instant();
@@ -48,7 +51,7 @@ public class RatingController {
         if (existing>0) throw conflict("Đặt chỗ này đã được đánh giá.");
         ServiceRating r=new ServiceRating(); r.id=UUID.randomUUID().toString(); r.reservationId=booking.id; r.authorId=actor;
         r.authorName=users.findById(actor).map(u -> u.getName()!=null&&!u.getName().isBlank()?u.getName():"Khách du lịch").orElse("Khách du lịch");
-        r.kind=offer.kind; r.catalogId=offer.legacyId; r.stars=input.stars(); r.comment=input.comment().trim(); r.image=input.image(); r.createdAt=now;
+        r.kind=offer.kind; r.catalogId=offer.legacyId; r.stars=input.stars(); r.comment=cleanComment; r.image=input.image(); r.createdAt=now;
         em.persist(r); em.flush(); return view(r);
     }
     @GetMapping("/{kind}/{catalogId}")

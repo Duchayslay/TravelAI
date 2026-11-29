@@ -277,6 +277,8 @@ export function vipTeaserPrice(price: number, vipPercent = 10) {
   };
 }
 
+export const MAX_ADMIN_CATALOG_PRICE_VND = 100_000_000;
+
 export function parseAdminVndPrice(raw: string | number | null | undefined): number {
   const text = String(raw ?? "").trim();
   if (!text || !/^\d+$/.test(text)) {
@@ -285,8 +287,95 @@ export function parseAdminVndPrice(raw: string | number | null | undefined): num
     );
   }
   const parsed = Number(text);
-  if (!Number.isInteger(parsed) || !Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error("Mức giá VND vượt giới hạn cho phép hoặc không hợp lệ.");
+  if (
+    !Number.isInteger(parsed) ||
+    !Number.isSafeInteger(parsed) ||
+    parsed < 0 ||
+    parsed > MAX_ADMIN_CATALOG_PRICE_VND
+  ) {
+    throw new Error("Mức giá VND vượt giới hạn cho phép (tối đa 100.000.000 VND).");
   }
   return parsed;
+}
+
+export interface ActiveSubscriptionLike {
+  planCode: string;
+  planName: string;
+  discountPercent: number;
+  waiveFirstRescheduleFee?: boolean;
+  status?: string;
+  expiresAt?: string | null;
+}
+
+export interface TargetPlanLike {
+  code: string;
+  name: string;
+  durationDays: number;
+  discountPercent: number;
+  waiveFirstRescheduleFee?: boolean;
+}
+
+export interface SubscriptionTransitionInfo {
+  kind: "NEW" | "RENEW" | "UPGRADE" | "DOWNGRADE";
+  remainingDays: number;
+  canPurchase: boolean;
+  warningMessage: string | null;
+}
+
+export function evaluateSubscriptionTransition(
+  current: ActiveSubscriptionLike | null | undefined,
+  target: TargetPlanLike | null | undefined,
+  nowMs = Date.now(),
+): SubscriptionTransitionInfo {
+  if (
+    !current ||
+    !target ||
+    current.status !== "ACTIVE" ||
+    !current.planCode ||
+    current.planCode === "FREE"
+  ) {
+    return { kind: "NEW", remainingDays: 0, canPurchase: true, warningMessage: null };
+  }
+  let remainingDays = 1;
+  if (current.expiresAt) {
+    const diffMs = new Date(current.expiresAt).getTime() - nowMs;
+    if (!Number.isFinite(diffMs) || diffMs <= 0) {
+      return { kind: "NEW", remainingDays: 0, canPurchase: true, warningMessage: null };
+    }
+    remainingDays = Math.max(1, Math.ceil(diffMs / 86_400_000));
+  }
+  if (current.planCode === target.code) {
+    return { kind: "RENEW", remainingDays, canPurchase: true, warningMessage: null };
+  }
+  const isDowngrade =
+    current.discountPercent !== target.discountPercent
+      ? current.discountPercent > target.discountPercent
+      : (current.planCode === "VIP" && target.code !== "VIP") ||
+        (Boolean(current.waiveFirstRescheduleFee) && !target.waiveFirstRescheduleFee);
+
+  if (isDowngrade) {
+    return {
+      kind: "DOWNGRADE",
+      remainingDays,
+      canPurchase: false,
+      warningMessage: `Bạn đang sở hữu gói cao hơn (${current.planName}) còn ${remainingDays} ngày hiệu lực. Không thể hạ xuống ${target.name} khi gói hiện tại còn hạn.`,
+    };
+  }
+  return {
+    kind: "UPGRADE",
+    remainingDays,
+    canPurchase: true,
+    warningMessage: `Lưu ý nâng cấp gói: Gói ${current.planName} hiện tại còn ${remainingDays} ngày hiệu lực sẽ được nâng lên ${target.name} và cộng bù toàn bộ ${remainingDays} ngày còn lại vào chu kỳ ${target.durationDays} ngày mới.`,
+  };
+}
+
+export async function runQuotaGuardedRecognition<T>(options: {
+  hasSession: boolean;
+  consumeQuota: () => Promise<unknown>;
+  recognize: () => Promise<T>;
+}): Promise<T> {
+  if (options.hasSession) {
+    await options.consumeQuota();
+  }
+  return options.recognize();
 }

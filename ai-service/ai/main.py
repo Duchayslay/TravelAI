@@ -913,6 +913,7 @@ SAMPLE_CANDIDATES = (
 def _sample_search_dirs():
     return [
         (BASE_DIR / "samples").resolve(),
+        (BASE_DIR.parent / "samples").resolve(),
         BASE_DIR.resolve(),
         (BASE_DIR.parent.parent / "apps" / "mobile" / "public" / "images" / "landmarks").resolve(),
     ]
@@ -937,11 +938,12 @@ def available_samples():
         if _resolve_sample_file(filename) is not None:
             items.append({"filename": filename, "label": label, "icon": icon})
             seen.add(filename)
-    samples_dir = (BASE_DIR / "samples").resolve()
-    if samples_dir.is_dir():
-        for entry in sorted(samples_dir.iterdir()):
-            if entry.is_file() and entry.suffix.lower() in ALLOWED_SAMPLE_EXTENSIONS and entry.name not in seen:
-                items.append({"filename": entry.name, "label": entry.stem, "icon": "📷"})
+    for samples_dir in ((BASE_DIR / "samples").resolve(), (BASE_DIR.parent / "samples").resolve()):
+        if samples_dir.is_dir():
+            for entry in sorted(samples_dir.iterdir()):
+                if entry.is_file() and entry.suffix.lower() in ALLOWED_SAMPLE_EXTENSIONS and entry.name not in seen:
+                    items.append({"filename": entry.name, "label": entry.stem, "icon": "📷"})
+                    seen.add(entry.name)
     return items
 
 

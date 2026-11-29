@@ -25,6 +25,7 @@ import {
   MONETIZATION_ACCENTS,
   TIER_PALETTES,
   calculateCtrPercent,
+  evaluateSubscriptionTransition,
   getTierPalette,
 } from "@/services/monetization-helpers";
 import type {
@@ -89,10 +90,11 @@ export default function SubscriptionsScreen() {
 
   const chosenPlan = plans?.find((p) => p.code === activePlanCode);
   const chosenPlanPalette = getTierPalette(chosenPlan?.code);
+  const planTransition = evaluateSubscriptionTransition(current, chosenPlan);
   const chosenPkg = pkgs?.find((p) => p.code === activePackageCode);
 
   async function handleBuySubscription() {
-    if (!chosenPlan || !confirmed || !cardId || !cvv) return;
+    if (!chosenPlan || !planTransition.canPurchase || !confirmed || !cardId || !cvv) return;
     setNotice("");
     subAttempt.current = operationAttempt(
       subAttempt.current,
@@ -290,6 +292,7 @@ export default function SubscriptionsScreen() {
           setTab(next);
           setNotice("");
           setConfirmed(false);
+          action.clearError();
         }}
         tabs={[
           { id: "plans", label: "Gói thành viên (B2C)", icon: "sparkles-outline" },
@@ -354,6 +357,7 @@ export default function SubscriptionsScreen() {
               const isSelected = activePlanCode === plan.code;
               const p = getTierPalette(plan.code);
               const isCurrentTier = membership.tier === plan.code;
+              const cardTransition = evaluateSubscriptionTransition(current, plan);
               return (
                 <View key={plan.code} style={styles.planCol}>
                   <Pressable
@@ -361,6 +365,7 @@ export default function SubscriptionsScreen() {
                     onPress={() => {
                       setSelectedPlan(plan.code);
                       setConfirmed(false);
+                      action.clearError();
                     }}
                     style={[
                       styles.planCardBase,
@@ -415,9 +420,15 @@ export default function SubscriptionsScreen() {
                       >
                         {isCurrentTier
                           ? `✓ Đang sở hữu · ${isSelected ? "Gia hạn thêm" : "Chạm để gia hạn"}`
-                          : isSelected
-                            ? "✓ Đang chọn gói này"
-                            : "Chạm để chọn gói này"}
+                          : cardTransition.kind === "DOWNGRADE"
+                            ? "🔒 Đang sở hữu gói cao hơn"
+                            : cardTransition.kind === "UPGRADE"
+                              ? isSelected
+                                ? "✓ Nâng cấp & cộng bù ngày"
+                                : "⬆ Chạm để nâng cấp gói"
+                              : isSelected
+                                ? "✓ Đang chọn gói này"
+                                : "Chạm để chọn gói này"}
                       </Text>
                     </View>
                   </Pressable>
@@ -457,12 +468,34 @@ export default function SubscriptionsScreen() {
               <Text style={ui.text}>
                 Mọi giao dịch đều là SIMULATED VND trừ trên thẻ mô phỏng đã liên kết. Nếu đang còn hạn cùng gói, hệ thống tự cộng dồn thêm {chosenPlan.durationDays} ngày.
               </Text>
+              {!!planTransition.warningMessage && (
+                <View
+                  style={[
+                    styles.transitionBanner,
+                    planTransition.kind === "DOWNGRADE"
+                      ? styles.transitionDowngrade
+                      : styles.transitionUpgrade,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.transitionText,
+                      planTransition.kind === "DOWNGRADE"
+                        ? styles.transitionDowngradeText
+                        : styles.transitionUpgradeText,
+                    ]}
+                  >
+                    {planTransition.kind === "DOWNGRADE" ? "⛔ " : "ℹ️ "}
+                    {planTransition.warningMessage}
+                  </Text>
+                </View>
+              )}
               <Text style={ui.label}>Chọn thẻ ngân hàng SIMULATED</Text>
               {bank.data?.cards.map((c) => (
                 <Action
                   key={c.cardId}
                   title={`${c.bankName} · ${c.cardId} · ${c.status}`}
-                  disabled={c.status !== "ACTIVE"}
+                  disabled={c.status !== "ACTIVE" || !planTransition.canPurchase}
                   secondary={cardId !== c.cardId}
                   onPress={() => {
                     setCardId(c.cardId);
@@ -477,12 +510,14 @@ export default function SubscriptionsScreen() {
                 label="Mã kiểm tra 3 chữ số SIMULATED"
                 value={cvv}
                 onChangeText={setCvv}
+                editable={planTransition.canPurchase}
                 secureTextEntry
                 autoCapitalize="none"
               />
               <View style={ui.row}>
                 <Switch
                   value={confirmed}
+                  disabled={!planTransition.canPurchase}
                   onValueChange={setConfirmed}
                   accessibilityLabel="Xác nhận đăng ký gói thành viên SIMULATED"
                 />
@@ -493,16 +528,28 @@ export default function SubscriptionsScreen() {
               </View>
               <Pressable
                 accessibilityRole="button"
-                disabled={action.busy || !confirmed || !cardId || !cvv.trim()}
+                disabled={
+                  action.busy ||
+                  !planTransition.canPurchase ||
+                  !confirmed ||
+                  !cardId ||
+                  !cvv.trim()
+                }
                 onPress={() => action.run(handleBuySubscription)}
                 style={[
                   styles.primaryTierButton,
                   { backgroundColor: chosenPlanPalette.ctaBg },
-                  (action.busy || !confirmed || !cardId || !cvv.trim()) && { opacity: 0.45 },
+                  (action.busy ||
+                    !planTransition.canPurchase ||
+                    !confirmed ||
+                    !cardId ||
+                    !cvv.trim()) && { opacity: 0.45 },
                 ]}
               >
                 <Text style={[styles.primaryTierButtonText, { color: chosenPlanPalette.ctaText }]}>
-                  {`Kích hoạt ${chosenPlan.name} · ${money(chosenPlan.priceVnd)}`}
+                  {planTransition.kind === "DOWNGRADE"
+                    ? "Không thể hạ xuống gói thấp hơn khi còn hạn"
+                    : `Kích hoạt ${chosenPlan.name} · ${money(chosenPlan.priceVnd)}`}
                 </Text>
               </Pressable>
             </View>
@@ -523,7 +570,12 @@ export default function SubscriptionsScreen() {
               </Text>
               <Action
                 title="Chuyển sang chọn gói nâng cấp →"
-                onPress={() => setTab("plans")}
+                onPress={() => {
+                  setTab("plans");
+                  setNotice("");
+                  setConfirmed(false);
+                  action.clearError();
+                }}
               />
             </Card>
           ) : (
@@ -775,6 +827,30 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     padding: 22,
     gap: 14,
+  },
+  transitionBanner: {
+    borderRadius: 14,
+    borderWidth: 1.5,
+    padding: 14,
+  },
+  transitionDowngrade: {
+    backgroundColor: "#fef2f2",
+    borderColor: "#fca5a5",
+  },
+  transitionUpgrade: {
+    backgroundColor: "#fffbeb",
+    borderColor: "#f59e0b",
+  },
+  transitionText: {
+    fontSize: 14,
+    lineHeight: 21,
+    fontWeight: "700",
+  },
+  transitionDowngradeText: {
+    color: "#991b1b",
+  },
+  transitionUpgradeText: {
+    color: "#78350f",
   },
   heroEyebrow: {
     fontSize: 12,

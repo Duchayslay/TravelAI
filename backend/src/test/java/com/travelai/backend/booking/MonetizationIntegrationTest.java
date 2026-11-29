@@ -439,16 +439,169 @@ class MonetizationIntegrationTest {
                 .andExpect(jsonPath("$.status").value("REJECTED"));
         assertEquals(beforeSecond, ((Number) bookingService.bank(traveler).get("balance")).longValue());
 
-        // 5. Admin plan/package updates enforce name <= 120 and badge <= 60 bounds
+        // 5. Admin plan/package updates enforce name <= 120, badge <= 60 and priceVnd <= 100,000,000 bounds
         mvc.perform(put("/api/admin/monetization/plans/VIP")
                         .header("Authorization", adminBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("badge", "B".repeat(61)))))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/admin/monetization/plans/VIP")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("priceVnd", 100_000_001L))))
                 .andExpect(status().isBadRequest());
         mvc.perform(put("/api/admin/monetization/packages/SPOTLIGHT")
                         .header("Authorization", adminBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(Map.of("name", "N".repeat(121)))))
                 .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/admin/monetization/packages/SPOTLIGHT")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("priceVnd", 100_000_001L))))
+                .andExpect(status().isBadRequest());
+
+        // 6. Auto-generated headline for tour names > 150 chars safely slices to <= 160 chars instead of 500 DB overflow
+        Tour longNamedTour = tours.saveAndFlush(Tour.builder()
+                .name("Grand Central Heritage Luxury Tour " + "Danang Hoi An Hue ".repeat(8))
+                .location("Đà Nẵng")
+                .province("Đà Nẵng")
+                .price(300_000.0)
+                .rating(4.9)
+                .durationDays(3)
+                .maxGuests(12)
+                .status("active")
+                .description("Tour tên dài kiểm thử giới hạn VARCHAR(160)")
+                .build());
+        assertTrue(longNamedTour.getName().length() > 150);
+
+        String longHeadlineResp = mvc.perform(post("/api/monetization/ads/purchase")
+                        .header("Authorization", travelerBearer)
+                        .header("Idempotency-Key", key())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "packageCode", "SPOTLIGHT",
+                                "targetKind", "TOUR",
+                                "targetId", longNamedTour.getId(),
+                                "headline", "",
+                                "cardId", card.get("cardId"),
+                                "testCvv", card.get("testCvv"),
+                                "confirmed", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andReturn().getResponse().getContentAsString();
+        String savedHeadline = json.readTree(longHeadlineResp).get("headline").asText();
+        assertTrue(savedHeadline.startsWith("Đề xuất nổi bật: "));
+        assertTrue(savedHeadline.length() <= 160, "Auto-generated headline must fit VARCHAR(160)");
+    }
+
+    @Test
+    void subscriptionUpgradeCarriesRemainingDaysDowngradeBlocksWith409AndHolidayReschedulePreservesMemberSavings() throws Exception {
+        Instant holidayDeparture = Instant.parse("2026-09-02T03:00:00Z");
+        Instant postHolidayDeparture = Instant.parse("2026-09-10T03:00:00Z");
+        String holidayOfferingId = (String) bookingService.saveOffer(admin, new OfferInput(
+                null, "TOUR", activeTour.getId(), activeTour.getName(), true,
+                new Policy(24, 24, 30, 10, null), null, null,
+                List.of(
+                        new Departure(departureOne, 4, List.of("A1", "A2", "A3", "A4"), 500_000L),
+                        new Departure(holidayDeparture, 4, List.of("A1", "A2", "A3", "A4"), 800_000L),
+                        new Departure(postHolidayDeparture, 4, List.of("A1", "A2", "A3", "A4"), 500_000L)
+                ),
+                null
+        )).get("id");
+
+        // 1. Buy PLUS (30 days, 99,000 VND), advance 5 days (25 days remaining), then upgrade PLUS -> VIP (90 days)
+        Instant t0 = clock.now;
+        mvc.perform(post("/api/monetization/subscriptions/purchase")
+                        .header("Authorization", travelerBearer)
+                        .header("Idempotency-Key", key())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "planCode", "PLUS",
+                                "cardId", card.get("cardId"),
+                                "testCvv", card.get("testCvv"),
+                                "confirmed", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.planCode").value("PLUS"));
+
+        clock.now = t0.plus(Duration.ofDays(5)); // 25 days left on PLUS; re-authenticate after session TTL
+        travelerBearer = "Bearer " + sessions.login(users.findById(traveler.id()).orElseThrow().getEmail(), "Password#12345").get("token");
+        String upgradedBody = mvc.perform(post("/api/monetization/subscriptions/purchase")
+                        .header("Authorization", travelerBearer)
+                        .header("Idempotency-Key", key())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "planCode", "VIP",
+                                "cardId", card.get("cardId"),
+                                "testCvv", card.get("testCvv"),
+                                "confirmed", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.planCode").value("VIP"))
+                .andReturn().getResponse().getContentAsString();
+        Instant vipExpiresAt = Instant.parse(json.readTree(upgradedBody).get("expiresAt").asText());
+        assertEquals(clock.now.plus(Duration.ofDays(115)), vipExpiresAt, "Upgrading PLUS -> VIP must carry over the remaining 25 days");
+
+        // 2. Attempting to downgrade VIP -> PLUS while VIP is still active returns 409 CONFLICT without charging card
+        clock.now = clock.now.plus(Duration.ofDays(1)); // 114 days left on VIP
+        travelerBearer = "Bearer " + sessions.login(users.findById(traveler.id()).orElseThrow().getEmail(), "Password#12345").get("token");
+        long balanceBeforeDowngrade = ((Number) bookingService.bank(traveler).get("balance")).longValue();
+        var downgradeResult = mvc.perform(post("/api/monetization/subscriptions/purchase")
+                        .header("Authorization", travelerBearer)
+                        .header("Idempotency-Key", key())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "planCode", "PLUS",
+                                "cardId", card.get("cardId"),
+                                "testCvv", card.get("testCvv"),
+                                "confirmed", true
+                        ))))
+                .andExpect(status().isConflict())
+                .andReturn();
+        String conflictMsg = downgradeResult.getResponse().getContentAsString() + " "
+                + (downgradeResult.getResolvedException() == null ? "" : downgradeResult.getResolvedException().getMessage());
+        assertTrue(conflictMsg.contains("114 ngày"), "Conflict message must state remaining active days");
+        assertEquals(balanceBeforeDowngrade, ((Number) bookingService.bank(traveler).get("balance")).longValue());
+
+        // 3. VIP books 500,000 VND tour -> pays 450,000 VND (saves 50,000 VND)
+        Map<String, Object> initialReview = bookingService.review(traveler, new ReviewInput(
+                holidayOfferingId, null, null, departureOne, null, null, 1, List.of("A1"), null, null
+        ), key());
+        Map<String, Object> booked = bookingService.pay(traveler, (String) initialReview.get("id"), new PayInput(
+                (String) initialReview.get("digest"), true, (String) card.get("cardId"), (String) card.get("testCvv")
+        ), key());
+        assertEquals(450_000L, ((Number) booked.get("totalPaid")).longValue());
+
+        // 4. 1st reschedule onto holiday (800,000 VND): fee = 0 (waived), raw holiday diff 300,000 gets 10% VIP discount (-30,000 -> 270,000)
+        Map<String, Object> firstResched = bookingService.review(traveler, new ReviewInput(
+                holidayOfferingId, (String) booked.get("id"), ((Number) booked.get("revision")).longValue(),
+                holidayDeparture, null, null, 1, List.of("A2"), null, null
+        ), key());
+        JsonNode firstReschedQuote = json.valueToTree(firstResched.get("quote"));
+        assertEquals(0L, firstReschedQuote.get("fee").asLong());
+        assertEquals(10, firstReschedQuote.get("memberDiscountPercent").asInt());
+        assertEquals(30_000L, firstReschedQuote.get("memberDiscount").asLong());
+        assertEquals(270_000L, firstReschedQuote.get("holidayDifference").asLong());
+        assertEquals(270_000L, firstReschedQuote.get("total").asLong());
+
+        Map<String, Object> afterFirstResched = bookingService.pay(traveler, (String) firstResched.get("id"), new PayInput(
+                (String) firstResched.get("digest"), true, (String) card.get("cardId"), (String) card.get("testCvv")
+        ), key());
+        // totalPaid is now 720,000 VND (> originalAmount 500,000 VND), yet cumulative savings must be 50,000 + 30,000 = 80,000 VND
+        assertEquals(720_000L, ((Number) afterFirstResched.get("totalPaid")).longValue());
+        mvc.perform(get("/api/monetization/me").header("Authorization", travelerBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalBookingSavedVnd").value(80_000));
+
+        // 5. 2nd reschedule (revision == 2) computes 20% fee on actual initial member paid amount (450,000 * 20% = 90,000), not 500,000
+        Map<String, Object> secondResched = bookingService.review(traveler, new ReviewInput(
+                holidayOfferingId, (String) afterFirstResched.get("id"), ((Number) afterFirstResched.get("revision")).longValue(),
+                postHolidayDeparture, null, null, 1, List.of("A3"), null, null
+        ), key());
+        JsonNode secondReschedQuote = json.valueToTree(secondResched.get("quote"));
+        assertEquals(90_000L, secondReschedQuote.get("fee").asLong(), "20% reschedule fee must use member initial paid amount (450,000)");
+        assertEquals(90_000L, secondReschedQuote.get("total").asLong());
     }
 }

@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.time.*;
 import java.util.*;
@@ -30,6 +31,8 @@ import static com.travelai.backend.booking.BookingPolicies.VIETNAM;
 public class MonetizationService {
 
     public static final int FREE_DAILY_AI_LIMIT = 10;
+    public static final long MAX_CATALOG_PRICE_VND = 100_000_000L;
+    private static final int MAX_HEADLINE_DB_LENGTH = 160;
     private static final Set<String> VALID_PLACEMENTS = Set.of("EXPLORE_DESTINATION", "HOME_FEED", "ALL");
 
     public record PlaceSnap(Long id, String name, String province) {}
@@ -215,13 +218,7 @@ public class MonetizationService {
                 .setParameter("uid", actor.id())
                 .setMaxResults(50)
                 .getResultList().stream().map(this::campaignView).toList();
-        long totalSaved = em.createQuery(
-                        "select r from Reservation r where r.ownerId=:uid and r.status in ('CONFIRMED','RESCHEDULED')",
-                        Reservation.class)
-                .setParameter("uid", actor.id())
-                .getResultList().stream()
-                .mapToLong(r -> Math.max(0L, r.originalAmount - r.totalPaid))
-                .sum();
+        long totalSaved = bookingService.totalMemberSavingsForOwner(actor.id());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("simulation", "SIMULATED");
@@ -448,20 +445,32 @@ public class MonetizationService {
             if (plan == null || !plan.active) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Gói thành viên không tồn tại hoặc đang tạm ngưng.");
             }
+            UserSubscription existing = findActiveSubscription(actor.id(), now);
+            if (existing != null && existing.expiresAt.isAfter(now) && isDowngradeAttempt(existing, plan)) {
+                long remainingSeconds = Math.max(1L, Duration.between(now, existing.expiresAt).getSeconds());
+                long remainingDays = (remainingSeconds + 86_399L) / 86_400L;
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Bạn đang sở hữu gói cao hơn (" + existing.planName + ") còn " + remainingDays
+                                + " ngày hiệu lực. Không thể hạ xuống gói thấp hơn khi gói hiện tại còn hạn."
+                );
+            }
+
             String subId = UUID.randomUUID().toString();
             String accountId = bookingService.chargeLinkedCard(
                     actor, input.cardId(), input.testCvv(), plan.priceVnd,
                     "SUBSCRIPTION_CHARGE", subId, "Đăng ký " + plan.name, "SUB_PURCHASE", key, now
             );
 
-            UserSubscription existing = findActiveSubscription(actor.id(), now);
             Instant baseStart = now;
             Instant expiresAt = now.plus(Duration.ofDays(plan.durationDays));
             if (existing != null && existing.planCode.equals(plan.code) && existing.expiresAt.isAfter(now)) {
                 expiresAt = existing.expiresAt.plus(Duration.ofDays(plan.durationDays));
                 existing.status = "RENEWED";
             } else if (existing != null && existing.expiresAt.isAfter(now)) {
-                existing.status = "REPLACED";
+                Duration remaining = Duration.between(now, existing.expiresAt);
+                expiresAt = now.plus(Duration.ofDays(plan.durationDays)).plus(remaining);
+                existing.status = "UPGRADED";
             }
 
             UserSubscription sub = new UserSubscription();
@@ -532,7 +541,10 @@ public class MonetizationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dịch vụ được chọn không tồn tại hoặc đang tạm ẩn.");
         }
         if (headline.isEmpty()) {
-            headline = "Đề xuất nổi bật: " + target.name();
+            String cleanTargetName = Objects.toString(target.name(), "").trim().replaceAll("\\s+", " ");
+            headline = safeSlice("Đề xuất nổi bật: " + cleanTargetName, MAX_HEADLINE_DB_LENGTH);
+        } else {
+            headline = safeSlice(headline, MAX_HEADLINE_DB_LENGTH);
         }
         final String resolvedHeadline = headline;
         Map<String, Object> safePayload = Map.of(
@@ -779,7 +791,9 @@ public class MonetizationService {
             plan.name = trimmedName;
         }
         if (input.priceVnd() != null) {
-            if (input.priceVnd() < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá không hợp lệ.");
+            if (input.priceVnd() < 0 || input.priceVnd() > MAX_CATALOG_PRICE_VND) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá gói phải từ 0 đến 100.000.000 VND.");
+            }
             plan.priceVnd = input.priceVnd();
         }
         if (input.durationDays() != null) {
@@ -818,7 +832,9 @@ public class MonetizationService {
             pkg.name = trimmedName;
         }
         if (input.priceVnd() != null) {
-            if (input.priceVnd() < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá không hợp lệ.");
+            if (input.priceVnd() < 0 || input.priceVnd() > MAX_CATALOG_PRICE_VND) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá gói quảng cáo phải từ 0 đến 100.000.000 VND.");
+            }
             pkg.priceVnd = input.priceVnd();
         }
         if (input.durationDays() != null) {
@@ -979,6 +995,31 @@ public class MonetizationService {
         m.put("simulation", "SIMULATED");
         m.put("currency", "VND");
         return m;
+    }
+
+    private static boolean isDowngradeAttempt(UserSubscription existing, SubscriptionPlan targetPlan) {
+        if (existing == null || existing.planCode.equals(targetPlan.code)) return false;
+        if (existing.discountPercent != targetPlan.discountPercent) {
+            return existing.discountPercent > targetPlan.discountPercent;
+        }
+        if ("VIP".equals(existing.planCode) && !"VIP".equals(targetPlan.code)) {
+            return true;
+        }
+        return existing.waiveFirstRescheduleFee && !targetPlan.waiveFirstRescheduleFee;
+    }
+
+    static String safeSlice(String text, int maxLen) {
+        if (text == null || text.isEmpty() || maxLen <= 0) return "";
+        int end = Math.min(text.length(), maxLen);
+        if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) {
+            end -= 1;
+        }
+        String candidate = text.substring(0, Math.max(0, end));
+        while (!candidate.isEmpty() && candidate.getBytes(StandardCharsets.UTF_8).length > maxLen) {
+            end = candidate.offsetByCodePoints(candidate.length(), -1);
+            candidate = candidate.substring(0, end);
+        }
+        return candidate.trim();
     }
 
     static String normalizeText(String input) {

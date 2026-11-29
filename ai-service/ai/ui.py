@@ -294,7 +294,9 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
     fileInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (file) {
+        abortActiveRequest();
         currentBlob = file;
+        resetAnalyzeButtonState();
         showPreviewFromBlob(file);
       }
     });
@@ -303,6 +305,27 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
       e.stopPropagation();
       resetAll();
     });
+
+    function abortActiveRequest() {
+      if (activeAbortController) {
+        const prev = activeAbortController;
+        activeAbortController = null;
+        prev.abort();
+      }
+    }
+
+    function resetAnalyzeButtonState() {
+      laserScan.classList.add('hidden');
+      btnAnalyze.disabled = !currentBlob;
+      if (currentBlob) {
+        btnCancel.classList.remove('hidden');
+        btnCancelText.innerText = 'Huỷ';
+      } else {
+        btnCancel.classList.add('hidden');
+      }
+      document.getElementById('btnIcon').innerText = '🔍';
+      document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
+    }
 
     function showPreviewFromBlob(blobOrFile) {
       revokeCurrentPreviewUrl();
@@ -316,21 +339,14 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
     }
 
     function resetAll() {
-      if (activeAbortController) {
-        activeAbortController.abort();
-        activeAbortController = null;
-      }
+      abortActiveRequest();
       revokeCurrentPreviewUrl();
       previewImg.removeAttribute('src');
       currentBlob = null;
       fileInput.value = '';
       previewContainer.classList.add('hidden');
       uploadPrompt.classList.remove('hidden');
-      laserScan.classList.add('hidden');
-      btnAnalyze.disabled = true;
-      btnCancel.classList.add('hidden');
-      document.getElementById('btnIcon').innerText = '🔍';
-      document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
+      resetAnalyzeButtonState();
 
       // Reset right column
       document.getElementById('idleState').classList.remove('hidden');
@@ -340,27 +356,41 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
 
     function handleCancel() {
       if (activeAbortController) {
-        activeAbortController.abort();
-        activeAbortController = null;
-        laserScan.classList.add('hidden');
-        btnAnalyze.disabled = false;
-        btnCancelText.innerText = 'Huỷ';
-        document.getElementById('btnIcon').innerText = '🔍';
-        document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
+        abortActiveRequest();
+        resetAnalyzeButtonState();
         return;
       }
       resetAll();
     }
 
     async function loadSample(filename) {
+      abortActiveRequest();
+      const sampleController = new AbortController();
+      activeAbortController = sampleController;
+      btnAnalyze.disabled = true;
+      btnCancel.classList.remove('hidden');
+      btnCancelText.innerText = 'Dừng tải';
+      document.getElementById('btnIcon').innerText = '⏳';
+      document.getElementById('btnText').innerText = 'Đang tải ảnh mẫu...';
       try {
-        const res = await fetch(resolveServiceUrl('samples/' + encodeURIComponent(filename)));
+        const res = await fetch(resolveServiceUrl('samples/' + encodeURIComponent(filename)), {
+          signal: sampleController.signal
+        });
+        if (activeAbortController !== sampleController) return;
         if (!res.ok) throw new Error('Không tải được ảnh mẫu');
         const blob = await res.blob();
+        if (activeAbortController !== sampleController) return;
+        activeAbortController = null;
         currentBlob = new File([blob], filename, { type: blob.type || 'image/jpeg' });
         showPreviewFromBlob(blob);
-        analyzeImage();
+        void analyzeImage();
       } catch (err) {
+        if (activeAbortController !== sampleController) return;
+        activeAbortController = null;
+        resetAnalyzeButtonState();
+        if (err && err.name === 'AbortError') {
+          return;
+        }
         showErrorBanner('Lỗi tải ảnh mẫu: ' + err.message);
       }
     }
@@ -368,7 +398,9 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
     async function analyzeImage() {
       if (!currentBlob) return;
 
-      activeAbortController = new AbortController();
+      abortActiveRequest();
+      const controller = new AbortController();
+      activeAbortController = controller;
       btnAnalyze.disabled = true;
       btnCancel.classList.remove('hidden');
       btnCancelText.innerText = 'Dừng quét';
@@ -385,18 +417,16 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
         const resp = await fetch(resolveServiceUrl('detect'), {
           method: 'POST',
           body: formData,
-          signal: activeAbortController.signal
+          signal: controller.signal
         });
+        if (activeAbortController !== controller) return;
 
-        activeAbortController = null;
         const elapsed = Math.round(performance.now() - startTime);
         const data = await resp.json();
+        if (activeAbortController !== controller) return;
 
-        laserScan.classList.add('hidden');
-        btnAnalyze.disabled = false;
-        btnCancelText.innerText = 'Huỷ';
-        document.getElementById('btnIcon').innerText = '🔍';
-        document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
+        activeAbortController = null;
+        resetAnalyzeButtonState();
 
         if (!resp.ok) {
           showErrorBanner(data.detail || 'Không thể nhận diện ảnh');
@@ -405,21 +435,12 @@ LANDMARK_UI_HTML = """<!DOCTYPE html>
 
         renderResult(data, elapsed);
       } catch (err) {
-        if (err.name === 'AbortError') {
-          activeAbortController = null;
-          laserScan.classList.add('hidden');
-          btnAnalyze.disabled = false;
-          btnCancelText.innerText = 'Huỷ';
-          document.getElementById('btnIcon').innerText = '🔍';
-          document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
+        if (activeAbortController !== controller) return;
+        activeAbortController = null;
+        resetAnalyzeButtonState();
+        if (err && err.name === 'AbortError') {
           return;
         }
-        activeAbortController = null;
-        laserScan.classList.add('hidden');
-        btnAnalyze.disabled = false;
-        btnCancelText.innerText = 'Huỷ';
-        document.getElementById('btnIcon').innerText = '🔍';
-        document.getElementById('btnText').innerText = 'Bắt Đầu Nhận Diện';
         showErrorBanner('Lỗi kết nối máy chủ: ' + err.message);
       }
     }

@@ -9,6 +9,7 @@ COPY ai-service/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY ai-service/ai ./ai
 COPY ai-service/models ./models
+COPY apps/mobile/public/images/landmarks ./samples
 COPY shared ./shared
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     LANDMARK_CATALOG_PATH=/app/shared/landmarks.json \

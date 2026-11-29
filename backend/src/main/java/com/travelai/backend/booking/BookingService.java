@@ -287,13 +287,24 @@ public class BookingService {
         }
         UserSubscription sub=activeSubscription(ownerId,now);
         String tier=sub==null?"FREE":sub.planCode;
-        int discountPct=(current==null && sub!=null)?Math.max(0,sub.discountPercent):0;
-        long memberDiscount=discountPct>0
-                ? BigInteger.valueOf(target.itineraryPrice()).multiply(BigInteger.valueOf(discountPct)).add(BigInteger.valueOf(50)).divide(BigInteger.valueOf(100)).longValueExact()
-                : 0L;
+        int activePct=sub==null?0:Math.max(0,sub.discountPercent);
+        int discountPct;
+        long memberDiscount;
+        if(current==null) {
+            discountPct=activePct;
+            memberDiscount=memberDiscountFor(target.itineraryPrice(),discountPct);
+        } else if(difference>0 && activePct>0) {
+            discountPct=activePct;
+            memberDiscount=memberDiscountFor(difference,discountPct);
+            difference=Math.max(0L,Math.subtractExact(difference,memberDiscount));
+        } else {
+            discountPct=activePct;
+            memberDiscount=0L;
+        }
         long original=current==null?target.itineraryPrice():current.originalAmount;
+        long feeBasis=current==null?0L:initialPaidAmount(current);
         boolean waiveFee=current!=null && current.revision==1 && sub!=null && sub.waiveFirstRescheduleFee;
-        long fee=current==null?0:(waiveFee?0:reschedulingFee(original));
+        long fee=current==null?0:(waiveFee?0:reschedulingFee(feeBasis));
         long total=current==null?Math.max(0L,Math.subtractExact(target.itineraryPrice(),memberDiscount)):Math.addExact(fee,difference);
         return new Quote(target,original,fee,difference,total,charges,holidays.contains(target.start().atZone(VIETNAM).toLocalDate()),versions,discountPct,memberDiscount,tier);
     }
@@ -580,6 +591,68 @@ public class BookingService {
     private String write(Object value) { try { return json.writeValueAsString(value); } catch(Exception e) { throw new IllegalArgumentException("Invalid request structure"); } }
     private <T> T read(String value,Class<T> type) { try { return json.readValue(value,type); } catch(Exception e) { throw new IllegalStateException("Invalid persisted booking state",e); } }
     private Map<String,Object> readMap(String value) { try { return json.readValue(value,new TypeReference<LinkedHashMap<String,Object>>(){}); } catch(Exception e) { throw new IllegalStateException("Invalid persisted response",e); } }
+    static long memberDiscountFor(long amount, int discountPct) {
+        if (amount <= 0 || discountPct <= 0) return 0L;
+        return BigInteger.valueOf(amount)
+                .multiply(BigInteger.valueOf(discountPct))
+                .add(BigInteger.valueOf(50))
+                .divide(BigInteger.valueOf(100))
+                .longValueExact();
+    }
+    private long initialPaidAmount(Reservation current) {
+        List<String> detailsList = em.createQuery(
+                        "select h.details from ReservationHistory h where h.reservationId=:id and h.action='CONFIRMED'",
+                        String.class)
+                .setParameter("id", current.id)
+                .setMaxResults(1)
+                .getResultList();
+        if (!detailsList.isEmpty()) {
+            try {
+                JsonNode validated = json.readTree(detailsList.getFirst()).path("validated");
+                if (validated.hasNonNull("total")) {
+                    return Math.max(0L, validated.get("total").asLong());
+                }
+            } catch (Exception ignored) {
+                // Fall back to reservation totals when history payload is unavailable
+            }
+        }
+        return current.revision <= 1 && current.totalPaid > 0 ? current.totalPaid : current.originalAmount;
+    }
+    long totalMemberSavingsForOwner(long ownerId) {
+        List<Reservation> activeReservations = em.createQuery(
+                        "select r from Reservation r where r.ownerId=:uid and r.status in ('CONFIRMED','RESCHEDULED')",
+                        Reservation.class)
+                .setParameter("uid", ownerId)
+                .getResultList();
+        if (activeReservations.isEmpty()) return 0L;
+        List<String> ids = activeReservations.stream().map(r -> r.id).toList();
+        List<ReservationHistory> histories = em.createQuery(
+                        "select h from ReservationHistory h where h.reservationId in :ids and h.action in ('CONFIRMED','RESCHEDULED')",
+                        ReservationHistory.class)
+                .setParameter("ids", ids)
+                .getResultList();
+        Map<String, List<ReservationHistory>> byRes = new HashMap<>();
+        for (ReservationHistory h : histories) {
+            byRes.computeIfAbsent(h.reservationId, k -> new ArrayList<>()).add(h);
+        }
+        long saved = 0L;
+        for (Reservation r : activeReservations) {
+            List<ReservationHistory> events = byRes.get(r.id);
+            if (events == null || events.isEmpty()) {
+                saved = Math.addExact(saved, Math.max(0L, r.originalAmount - r.totalPaid));
+                continue;
+            }
+            for (ReservationHistory h : events) {
+                try {
+                    long disc = json.readTree(h.details).path("validated").path("memberDiscount").asLong(0L);
+                    if (disc > 0) saved = Math.addExact(saved, disc);
+                } catch (Exception ignored) {
+                    // Ignore malformed history detail
+                }
+            }
+        }
+        return saved;
+    }
     void lockForMonetization() {
         lock();
     }

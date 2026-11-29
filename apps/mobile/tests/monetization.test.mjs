@@ -8,10 +8,12 @@ import {
   TIER_PALETTES,
   calculateCtrPercent,
   computeMemberPrice,
+  evaluateSubscriptionTransition,
   getTierPalette,
   headerProfileLabel,
   parseAdminVndPrice,
   prioritizeSponsoredCatalog,
+  runQuotaGuardedRecognition,
   subscriptionBadgeLabel,
   timelineCategoryVisual,
   vipTeaserPrice,
@@ -96,10 +98,120 @@ test("parseAdminVndPrice rejects empty, decimal, formatted or negative input and
   assert.equal(parseAdminVndPrice("99000"), 99_000);
   assert.equal(parseAdminVndPrice(" 249000 "), 249_000);
   assert.equal(parseAdminVndPrice(199_000), 199_000);
+  assert.equal(parseAdminVndPrice("100000000"), 100_000_000);
 
-  for (const invalid of ["", "   ", "abc", "249,000", "99.5", "-100", null, undefined]) {
+  for (const invalid of ["", "   ", "abc", "249,000", "99.5", "-100", "100000001", null, undefined]) {
     assert.throws(() => parseAdminVndPrice(invalid), /VND/);
   }
+});
+
+test("evaluateSubscriptionTransition blocks downgrades and warns with carryover days on upgrades", () => {
+  const now = Date.parse("2026-03-01T00:00:00Z");
+  const plusPlan = { code: "PLUS", name: "TravelAI Plus", durationDays: 30, discountPercent: 5, waiveFirstRescheduleFee: false };
+  const vipPlan = { code: "VIP", name: "TravelAI Explorer VIP", durationDays: 90, discountPercent: 10, waiveFirstRescheduleFee: true };
+
+  // VIP with 89 days left -> PLUS is blocked as DOWNGRADE
+  const downgrade = evaluateSubscriptionTransition(
+    {
+      planCode: "VIP",
+      planName: "TravelAI Explorer VIP",
+      discountPercent: 10,
+      waiveFirstRescheduleFee: true,
+      status: "ACTIVE",
+      expiresAt: new Date(now + 89 * 86_400_000).toISOString(),
+    },
+    plusPlan,
+    now,
+  );
+  assert.equal(downgrade.kind, "DOWNGRADE");
+  assert.equal(downgrade.canPurchase, false);
+  assert.equal(downgrade.remainingDays, 89);
+  assert.match(downgrade.warningMessage ?? "", /89 ngày/);
+
+  // PLUS with 25 days left -> VIP is allowed as UPGRADE with carryover notice
+  const upgrade = evaluateSubscriptionTransition(
+    {
+      planCode: "PLUS",
+      planName: "TravelAI Plus",
+      discountPercent: 5,
+      waiveFirstRescheduleFee: false,
+      status: "ACTIVE",
+      expiresAt: new Date(now + 25 * 86_400_000).toISOString(),
+    },
+    vipPlan,
+    now,
+  );
+  assert.equal(upgrade.kind, "UPGRADE");
+  assert.equal(upgrade.canPurchase, true);
+  assert.equal(upgrade.remainingDays, 25);
+  assert.match(upgrade.warningMessage ?? "", /25 ngày/);
+  assert.match(upgrade.warningMessage ?? "", /90 ngày/);
+
+  // Same tier renewal has no warning
+  const renew = evaluateSubscriptionTransition(
+    {
+      planCode: "VIP",
+      planName: "TravelAI Explorer VIP",
+      discountPercent: 10,
+      status: "ACTIVE",
+      expiresAt: new Date(now + 10 * 86_400_000).toISOString(),
+    },
+    vipPlan,
+    now,
+  );
+  assert.equal(renew.kind, "RENEW");
+  assert.equal(renew.canPurchase, true);
+  assert.equal(renew.warningMessage, null);
+});
+
+test("runQuotaGuardedRecognition consumes quota atomically before Vision and never drops recognized results", async () => {
+  let remaining = 1;
+  let visionCalls = 0;
+
+  const consumeQuota = async () => {
+    if (remaining <= 0) {
+      throw new Error("Bạn đã dùng hết 10 lượt AI miễn phí hôm nay.");
+    }
+    remaining -= 1;
+    return { remaining };
+  };
+  const recognize = async () => {
+    visionCalls += 1;
+    return { displayName: "Cầu Vàng", recognitionStatus: "identified" };
+  };
+
+  // Parallel 2-tab race on the last remaining free slot:
+  const [first, second] = await Promise.allSettled([
+    runQuotaGuardedRecognition({ hasSession: true, consumeQuota, recognize }),
+    runQuotaGuardedRecognition({ hasSession: true, consumeQuota, recognize }),
+  ]);
+
+  assert.equal(first.status, "fulfilled");
+  assert.deepEqual(first.value, { displayName: "Cầu Vàng", recognitionStatus: "identified" });
+  assert.equal(second.status, "rejected");
+  assert.equal(visionCalls, 1, "Second concurrent call must fail before invoking Google Vision");
+});
+
+test("VipConcierge, Subscriptions and Payment guard speech, province changes and tier waive labels", () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const srcRoot = path.join(dir, "../src");
+
+  const conciergeSrc = fs.readFileSync(path.join(srcRoot, "components/vip-concierge.tsx"), "utf8");
+  assert.ok(conciergeSrc.includes("mountedRef.current"), "VipConcierge must guard Speech.speak with mountedRef");
+  assert.ok(conciergeSrc.includes("Dừng đọc"), "VipConcierge must render a stop-narration button");
+  assert.ok(conciergeSrc.includes("planState.base === defaultProvince"), "VipConcierge must scope plan to defaultProvince");
+  assert.ok(conciergeSrc.includes("errorScope === defaultProvince"), "VipConcierge must scope action error to defaultProvince");
+
+  const subsSrc = fs.readFileSync(path.join(srcRoot, "app/subscriptions.tsx"), "utf8");
+  assert.ok(subsSrc.includes("action.clearError()"), "Subscriptions must clear stale action error when switching tabs");
+  assert.ok(subsSrc.includes("evaluateSubscriptionTransition"), "Subscriptions must guard downgrade/upgrade transitions");
+
+  const paymentSrc = fs.readFileSync(path.join(srcRoot, "app/booking/payment.tsx"), "utf8");
+  assert.equal(paymentSrc.includes('memberTier === "VIP"'), false, "Payment screen must not hardcode VIP-only check for waived reschedule fee");
+
+  // Transition alert banners must also meet WCAG AA 4.5:1 contrast
+  assert.ok(wcagContrastRatio("#991b1b", "#fef2f2") >= 4.5);
+  assert.ok(wcagContrastRatio("#78350f", "#fffbeb") >= 4.5);
 });
 
 function scanJsxOpeningTagEnd(src, startIndex) {

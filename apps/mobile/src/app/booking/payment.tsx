@@ -217,8 +217,10 @@ export default function Payment() {
                 Phí đổi lịch 20% giá ban đầu {money(data.quote.fee)}
                 {data.originalItinerary &&
                 data.quote.fee === 0 &&
-                data.quote.memberTier === "VIP"
-                  ? " (Đã miễn phí đổi lịch lần đầu cho VIP)"
+                data.quote.originalAmount > 0 &&
+                data.quote.memberTier &&
+                data.quote.memberTier !== "FREE"
+                  ? ` (Đã miễn phí đổi lịch lần đầu theo đặc quyền ${data.quote.memberTier})`
                   : ""}
               </Text>
               <Text style={ui.text}>

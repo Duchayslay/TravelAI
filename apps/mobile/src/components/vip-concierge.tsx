@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Speech from "expo-speech";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import {
   Card,
@@ -49,21 +49,81 @@ export function VipConcierge({ defaultProvince = "Đà Nẵng" }: { defaultProvi
   const membership = useMembership();
   const palette = getTierPalette(membership.tier);
   const action = useAction();
+  const mountedRef = useRef(true);
   const [provinceState, setProvinceState] = useState<{ base: string; value: string } | null>(null);
   const province =
     provinceState && provinceState.base === defaultProvince ? provinceState.value : defaultProvince;
   const setProvince = (value: string) => setProvinceState({ base: defaultProvince, value });
   const [days, setDays] = useState(3);
   const [style, setStyle] = useState("LUXURY");
-  const [plan, setPlan] = useState<VipItineraryResponse | null>(null);
-  const [activeDayIndex, setActiveDayIndex] = useState(0);
+  const [planState, setPlanState] = useState<{
+    base: string;
+    plan: VipItineraryResponse | null;
+    dayIndex: number;
+  }>({ base: defaultProvince, plan: null, dayIndex: 0 });
+  const plan = planState.base === defaultProvince ? planState.plan : null;
+  const activeDayIndex = planState.base === defaultProvince ? planState.dayIndex : 0;
+  const setActiveDayIndex = (updater: number | ((prev: number) => number)) =>
+    setPlanState((prev) => {
+      const curPlan = prev.base === defaultProvince ? prev.plan : null;
+      const curIdx = prev.base === defaultProvince ? prev.dayIndex : 0;
+      const nextIdx = typeof updater === "function" ? updater(curIdx) : updater;
+      return { base: defaultProvince, plan: curPlan, dayIndex: nextIdx };
+    });
+  const [errorScope, setErrorScope] = useState<string | null>(null);
+  const visibleError = errorScope === defaultProvince ? action.error : "";
+  const [speakingScope, setSpeakingScope] = useState<string | null>(null);
+  const isSpeaking = speakingScope === defaultProvince;
 
-  useEffect(
-    () => () => {
-      void Speech.stop();
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void Promise.resolve(Speech.stop()).catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve(Speech.stop()).catch(() => {});
+  }, [defaultProvince]);
+
+  function stopNarration() {
+    setSpeakingScope(null);
+    void Promise.resolve(Speech.stop()).catch(() => {});
+  }
+
+  function startNarration(summary: string) {
+    const targetScope = defaultProvince;
+    void Promise.resolve(Speech.stop())
+      .catch(() => {})
+      .then(() => {
+        if (!mountedRef.current) return;
+        setSpeakingScope(targetScope);
+        Speech.speak(summary, {
+          language: "vi-VN",
+          onDone: () => {
+            if (mountedRef.current) {
+              setSpeakingScope((cur) => (cur === targetScope ? null : cur));
+            }
+          },
+          onStopped: () => {
+            if (mountedRef.current) {
+              setSpeakingScope((cur) => (cur === targetScope ? null : cur));
+            }
+          },
+          onError: () => {
+            if (mountedRef.current) {
+              setSpeakingScope((cur) => (cur === targetScope ? null : cur));
+            }
+          },
+        });
+      })
+      .catch(() => {
+        if (mountedRef.current) {
+          setSpeakingScope((cur) => (cur === targetScope ? null : cur));
+        }
+      });
+  }
 
   if (!membership.isPremium) {
     const freeHero = TIER_PALETTES.FREE;
@@ -256,20 +316,22 @@ export function VipConcierge({ defaultProvince = "Đà Nẵng" }: { defaultProvi
           })}
         </View>
 
-        <ErrorText message={action.error} />
+        <ErrorText message={visibleError} />
         <Pressable
           accessibilityRole="button"
           disabled={action.busy || !province.trim()}
-          onPress={() =>
-            action.run(async () => {
+          onPress={() => {
+            const requestScope = defaultProvince;
+            setErrorScope(requestScope);
+            void action.run(async () => {
+              stopNarration();
               const res = await api<VipItineraryResponse>("/monetization/vip/itinerary", {
                 method: "POST",
                 body: { province: province.trim(), days, style },
               });
-              setActiveDayIndex(0);
-              setPlan(res);
-            })
-          }
+              setPlanState({ base: requestScope, plan: res, dayIndex: 0 });
+            });
+          }}
           style={[
             styles.ctaButton,
             { backgroundColor: palette.ctaBg },
@@ -315,19 +377,34 @@ export function VipConcierge({ defaultProvince = "Đà Nẵng" }: { defaultProvi
                   </Text>
                 )}
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  void Speech.stop().then(() =>
-                    Speech.speak(plan.conciergeSummary, { language: "vi-VN" }),
-                  );
-                }}
-                style={[styles.voiceBtn, { backgroundColor: palette.heroCtaBg }]}
-              >
-                <Text style={[styles.voiceBtnText, { color: palette.heroCtaText }]}>
-                  🔊 Nghe thuyết minh VIP
-                </Text>
-              </Pressable>
+              <View style={styles.voiceActionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => startNarration(plan.conciergeSummary)}
+                  style={[styles.voiceBtn, { backgroundColor: palette.heroCtaBg }]}
+                >
+                  <Text style={[styles.voiceBtnText, { color: palette.heroCtaText }]}>
+                    🔊 Nghe thuyết minh VIP
+                  </Text>
+                </Pressable>
+                {isSpeaking && (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={stopNarration}
+                    style={[
+                      styles.voiceStopBtn,
+                      {
+                        backgroundColor: palette.heroSubBg,
+                        borderColor: palette.heroBorder,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.voiceBtnText, { color: palette.heroTitle }]}>
+                      ⏹ Dừng đọc
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
 
             {/* 2. PLANIFICATEUR-STYLE HOURLY TIMELINE BOARD IN TRAVELAI OCEAN/TIER THEME */}
@@ -601,11 +678,24 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "800",
   },
+  voiceActionRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 10,
+  },
   voiceBtn: {
     alignSelf: "flex-start",
     borderRadius: 12,
     paddingHorizontal: 16,
     paddingVertical: 11,
+  },
+  voiceStopBtn: {
+    alignSelf: "flex-start",
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   voiceBtnText: { fontSize: 14, fontWeight: "900" },
   plannerBoard: {

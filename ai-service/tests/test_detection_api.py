@@ -208,6 +208,32 @@ class DetectionApiTest(unittest.TestCase):
         self.assertEqual(404, self.client.get("/samples/service-account.json").status_code)
         self.assertEqual(404, self.client.get("/samples/missing.jpeg").status_code)
 
+    def test_ui_aborts_stale_requests_on_rapid_sample_clicks_and_dockerfile_ships_samples(self):
+        ui_html = self.client.get("/ui").text
+        self.assertIn("function abortActiveRequest()", ui_html)
+        self.assertIn("activeAbortController !== sampleController", ui_html)
+        self.assertIn("activeAbortController !== controller", ui_html)
+
+        dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY apps/mobile/public/images/landmarks ./samples", dockerfile)
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            docker_app_dir = Path(tmpdir) / "app"
+            docker_ai_dir = docker_app_dir / "ai"
+            docker_samples_dir = docker_app_dir / "samples"
+            docker_ai_dir.mkdir(parents=True)
+            docker_samples_dir.mkdir(parents=True)
+            (docker_samples_dir / "cho_ben_thanh.jpg").write_bytes(b"\xff\xd8\xffdocker-sample")
+
+            with patch.object(ai, "BASE_DIR", docker_ai_dir):
+                samples = ai.available_samples()
+                self.assertEqual(1, len(samples))
+                self.assertEqual("cho_ben_thanh.jpg", samples[0]["filename"])
+                resp = self.client.get("/samples/cho_ben_thanh.jpg")
+                self.assertEqual(200, resp.status_code)
+                self.assertEqual(b"\xff\xd8\xffdocker-sample", resp.content)
+
 
 if __name__ == "__main__":
     unittest.main()

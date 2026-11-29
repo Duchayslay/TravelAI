@@ -3,7 +3,7 @@ import { MotionScroll } from "@/components/motion-scroll";
 import { MotionEntry } from "@/components/motion-entry";
 import { DepthSurface } from "@/components/depth-surface";
 import { Link, type Href } from "expo-router";
-import { type ComponentRef, type PropsWithChildren, useRef, useState } from "react";
+import { type ComponentRef, type PropsWithChildren, useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -237,7 +237,8 @@ export function useAction() {
       setBusy(false);
     }
   }
-  return { busy, error, run };
+  const clearError = useCallback(() => setError(""), []);
+  return { busy, error, run, clearError };
 }
 export function money(value: number) {
   return `${new Intl.NumberFormat("vi-VN").format(value)} VND · SIMULATED`;

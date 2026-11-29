@@ -26,10 +26,15 @@ public class SessionService {
         this.users=users; this.em=em; this.clock=clock;
     }
     public Map<String,Object> register(User request) {
+        if (request == null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Registration payload is required");
         String email = request.getEmail() == null ? "" : request.getEmail().trim().toLowerCase(Locale.ROOT);
         if (!email.contains("@") || email.length()>254 || users.findByEmail(email).isPresent())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid or already registered email");
-        User user = User.builder().email(email).name(request.getName() == null ? "" : request.getName().trim())
+        String cleanName = request.getName() == null ? "" : request.getName().replaceAll("[\\p{Cntrl}]+", " ").trim();
+        if (cleanName.length() > 120)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Display name must not exceed 120 characters");
+        User user = User.builder().email(email).name(cleanName)
                 .password(PasswordHashes.encode(request.getPassword())).role("USER").status("active").bio("").avatar("").build();
         users.saveAndFlush(user);
         Map<String,Object> result = new LinkedHashMap<>(login(email, request.getPassword()));

@@ -59,13 +59,23 @@ public class MonetizationController {
         return service.consumeAiQuota(ApiSecurity.actor(request));
     }
 
+    private static String requireKey(String key) {
+        if (key == null || key.isBlank() || key.trim().length() > 128) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Idempotency-Key hợp lệ (1–128 ký tự) là bắt buộc."
+            );
+        }
+        return key.trim();
+    }
+
     @PostMapping("/api/monetization/subscriptions/purchase")
     public Map<String, Object> purchaseSubscription(
             HttpServletRequest request,
-            @RequestBody SubscriptionPurchaseInput input,
+            @RequestBody(required = false) SubscriptionPurchaseInput input,
             @RequestHeader("Idempotency-Key") String key
     ) {
-        return service.purchaseSubscription(ApiSecurity.actor(request), input, key);
+        return service.purchaseSubscription(ApiSecurity.actor(request), input, requireKey(key));
     }
 
     @PostMapping("/api/monetization/subscriptions/{id}/cancel")
@@ -76,10 +86,10 @@ public class MonetizationController {
     @PostMapping("/api/monetization/ads/purchase")
     public Map<String, Object> purchaseAd(
             HttpServletRequest request,
-            @RequestBody AdPurchaseInput input,
+            @RequestBody(required = false) AdPurchaseInput input,
             @RequestHeader("Idempotency-Key") String key
     ) {
-        return service.purchaseAdCampaign(ApiSecurity.actor(request), input, key);
+        return service.purchaseAdCampaign(ApiSecurity.actor(request), input, requireKey(key));
     }
 
     @GetMapping("/api/monetization/vip/deals")

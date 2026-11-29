@@ -513,7 +513,7 @@ public class MonetizationService {
         bookingService.lockForMonetization();
         Instant now = clock.instant();
         expireStaleRecords(now);
-        if (input == null || !input.confirmed() || input.packageCode() == null || input.targetKind() == null || input.targetId() == null) {
+        if (input == null || !input.confirmed() || input.packageCode() == null || input.targetKind() == null || input.targetId() == null || input.targetId() <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng chọn gói quảng cáo, dịch vụ và xác nhận thanh toán SIMULATED.");
         }
         String pkgCode = input.packageCode().trim().toUpperCase(Locale.ROOT);
@@ -521,7 +521,9 @@ public class MonetizationService {
         if (!Set.of("TOUR", "HOTEL").contains(targetKind)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chỉ hỗ trợ quảng bá TOUR hoặc HOTEL.");
         }
-        String headline = input.headline() == null ? "" : input.headline().trim().replaceAll("\\s+", " ");
+        String headline = input.headline() == null
+                ? ""
+                : input.headline().replaceAll("[\\p{Cntrl}]+", " ").trim().replaceAll("\\s+", " ");
         if (headline.length() > 140) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tiêu đề quảng bá tối đa 140 ký tự.");
         }
@@ -795,7 +797,11 @@ public class MonetizationService {
             if (trimmedBadge.length() > 60) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Huy hiệu gói tối đa 60 ký tự.");
             plan.badge = trimmedBadge;
         }
-        if (input.description() != null && !input.description().isBlank()) plan.description = input.description().trim();
+        if (input.description() != null && !input.description().isBlank()) {
+            String trimmedDesc = input.description().replaceAll("[\\p{Cntrl}&&[^\\n\\t]]+", " ").trim();
+            if (trimmedDesc.length() > 1000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mô tả gói tối đa 1000 ký tự.");
+            plan.description = trimmedDesc;
+        }
         if (input.active() != null) plan.active = input.active();
         return planView(plan);
     }
@@ -824,7 +830,11 @@ public class MonetizationService {
             if (!VALID_PLACEMENTS.contains(pl)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vị trí hiển thị không hợp lệ.");
             pkg.placement = pl;
         }
-        if (input.description() != null && !input.description().isBlank()) pkg.description = input.description().trim();
+        if (input.description() != null && !input.description().isBlank()) {
+            String trimmedDesc = input.description().replaceAll("[\\p{Cntrl}&&[^\\n\\t]]+", " ").trim();
+            if (trimmedDesc.length() > 1000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mô tả gói quảng cáo tối đa 1000 ký tự.");
+            pkg.description = trimmedDesc;
+        }
         if (input.active() != null) pkg.active = input.active();
         return packageView(pkg);
     }

@@ -15,13 +15,18 @@ public class PeopleController {
 
     @GetMapping
     public List<Map<String,Object>> search(@RequestParam(defaultValue = "") String q) {
-        String query = q.trim().toLowerCase(Locale.ROOT);
+        String query = q == null ? "" : q.trim().toLowerCase(Locale.ROOT);
+        if (query.length() > 120) query = query.substring(0, 120);
+        final String boundedQuery = query;
         return users.findAll().stream().filter(user -> "active".equalsIgnoreCase(user.getStatus()))
-                .filter(user -> Objects.toString(user.getName(), "").toLowerCase(Locale.ROOT).contains(query))
+                .filter(user -> Objects.toString(user.getName(), "").toLowerCase(Locale.ROOT).contains(boundedQuery))
                 .limit(100).map(this::view).toList();
     }
     @GetMapping("/{id}")
     public Map<String,Object> get(@PathVariable Long id) {
+        if (id == null || id <= 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User unavailable");
+        }
         User user = users.findById(id).filter(value -> "active".equalsIgnoreCase(value.getStatus()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User unavailable"));
         return view(user);

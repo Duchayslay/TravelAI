@@ -37,24 +37,35 @@ public class PlaceController {
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Place> update(@PathVariable Long id, @RequestBody Place request) {
+    public ResponseEntity<Place> update(@PathVariable Long id, @RequestBody(required = false) Place request) {
+        if (request == null) return ResponseEntity.badRequest().build();
+        if (request.getName() != null && (request.getName().isBlank() || request.getName().trim().length() > 200)) {
+            throw new IllegalArgumentException("Tên địa điểm phải từ 1 đến 200 ký tự.");
+        }
         return repo.findById(id).map(place -> {
             com.travelai.backend.catalog.SceneValidation.validate(request.getScenes());
             if (request.getScenes() != null) place.setScenes(request.getScenes());
-            place.setName(request.getName()); place.setDescription(request.getDescription()); place.setImageUrl(request.getImageUrl());
+            if (request.getName() != null) place.setName(request.getName().trim());
+            if (request.getDescription() != null) place.setDescription(request.getDescription());
+            if (request.getImageUrl() != null) place.setImageUrl(request.getImageUrl());
             if (request.getProvince() != null) place.setProvince(request.getProvince());
             return ResponseEntity.ok(repo.save(place));
         }).orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @PostMapping
-    public ResponseEntity<Place> add(@RequestBody Place place) {
+    public ResponseEntity<Place> add(@RequestBody(required = false) Place place) {
+        if (place == null || place.getName() == null || place.getName().isBlank() || place.getName().trim().length() > 200) {
+            throw new IllegalArgumentException("Tên địa điểm phải từ 1 đến 200 ký tự.");
+        }
+        place.setName(place.getName().trim());
         com.travelai.backend.catalog.SceneValidation.validate(place.getScenes());
         return ResponseEntity.ok(repo.save(place));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
+        if (!repo.existsById(id)) return ResponseEntity.notFound().build();
         repo.deleteById(id);
         return ResponseEntity.ok().build();
     }

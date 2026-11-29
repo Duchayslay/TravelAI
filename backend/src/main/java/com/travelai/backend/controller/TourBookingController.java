@@ -37,12 +37,12 @@ public class TourBookingController {
     }
 
     @PostMapping
-    public ResponseEntity<?> create(@RequestBody TourBooking request) {
-        if (request.getBookingDate() == null || request.getBookingDate().isBlank()) {
+    public ResponseEntity<?> create(@RequestBody(required = false) TourBooking request) {
+        if (request == null || request.getBookingDate() == null || request.getBookingDate().isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng chọn ngày đi"));
         }
 
-        LocalDate bookingDate = LocalDate.parse(request.getBookingDate());
+        LocalDate bookingDate = LocalDate.parse(request.getBookingDate().trim());
 
         if (bookingDate.isBefore(LocalDate.now())) {
             return ResponseEntity.badRequest().body(Map.of("message", "Không được đặt tour ở ngày quá khứ"));
@@ -52,9 +52,13 @@ public class TourBookingController {
                 ? 1
                 : request.getGuests();
 
+        double rawPrice = request.getPrice() == null ? 0.0 : request.getPrice();
+        if (rawPrice < 0 || (request.getUnitPrice() != null && request.getUnitPrice() < 0)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Giá đặt tour không hợp lệ"));
+        }
         double unitPrice = request.getUnitPrice() != null && request.getUnitPrice() > 0
                 ? request.getUnitPrice()
-                : request.getPrice() / guests;
+                : rawPrice / guests;
 
         TourBooking booking = TourBooking.builder()
                 .userId(request.getUserId())
@@ -90,7 +94,7 @@ public class TourBookingController {
     @PutMapping("/{id}")
     public ResponseEntity<?> update(
             @PathVariable Long id,
-            @RequestBody TourBooking request
+            @RequestBody(required = false) TourBooking request
     ) {
         TourBooking booking = repository.findById(id).orElse(null);
 
@@ -98,23 +102,25 @@ public class TourBookingController {
             return ResponseEntity.badRequest().body(Map.of("message", "Tour booking not found"));
         }
 
-        if (request.getBookingDate() == null || request.getBookingDate().isBlank()) {
+        if (request == null || request.getBookingDate() == null || request.getBookingDate().isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng chọn ngày đi"));
         }
 
-        LocalDate bookingDate = LocalDate.parse(request.getBookingDate());
+        LocalDate bookingDate = LocalDate.parse(request.getBookingDate().trim());
 
         if (bookingDate.isBefore(LocalDate.now())) {
             return ResponseEntity.badRequest().body(Map.of("message", "Không được chọn ngày quá khứ"));
         }
 
+        int baseGuests = booking.getGuests() == null || booking.getGuests() < 1 ? 1 : booking.getGuests();
         int guests = request.getGuests() == null || request.getGuests() < 1
-                ? booking.getGuests()
+                ? baseGuests
                 : request.getGuests();
 
+        double basePrice = booking.getPrice() == null ? 0.0 : booking.getPrice();
         double unitPrice = booking.getUnitPrice() != null && booking.getUnitPrice() > 0
                 ? booking.getUnitPrice()
-                : booking.getPrice() / booking.getGuests();
+                : basePrice / baseGuests;
 
         booking.setGuests(guests);
         booking.setBookingDate(request.getBookingDate());

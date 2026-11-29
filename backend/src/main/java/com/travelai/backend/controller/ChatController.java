@@ -24,10 +24,15 @@ public class ChatController {
 
     public record SendRequest(long receiverId, String content, String clientMessageId) {}
     @PostMapping("/send")
-    public ResponseEntity<?> send(@RequestBody SendRequest request) {
+    public ResponseEntity<?> send(@RequestBody(required = false) SendRequest request) {
+        if (request == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid message or retry identifier");
+        }
         return ResponseEntity.ok(delivery.send(ApiSecurity.currentActor(), request.receiverId(), request.content(), request.clientMessageId()));
     }
-    private void requireParticipant(long userId) {
+    private void requireParticipant(Long userId) {
+        if (userId == null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing participant identifier");
         if (ApiSecurity.currentActor().id() != userId)
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Private conversation access denied");
     }
@@ -36,6 +41,9 @@ public class ChatController {
             @RequestParam Long user1,
             @RequestParam Long user2
     ) {
+        if (user2 == null || user2 <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid recipient identifier");
+        }
         requireParticipant(user1);
         return ResponseEntity.ok(
                 chatRepository.findBySenderIdAndReceiverIdOrReceiverIdAndSenderIdOrderByCreatedAtAsc(
@@ -71,6 +79,9 @@ public class ChatController {
             @RequestParam Long currentUserId,
             @RequestParam Long otherUserId
     ) {
+        if (otherUserId == null || otherUserId <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid conversation partner");
+        }
         requireParticipant(currentUserId);
         var messages =
                 chatRepository.findBySenderIdAndReceiverIdOrReceiverIdAndSenderIdOrderByCreatedAtAsc(
@@ -80,13 +91,13 @@ public class ChatController {
                         otherUserId
                 );
 
-        messages.forEach(msg -> {
-            if (msg.getReceiverId().equals(currentUserId)) {
-                msg.setIsRead(true);
-            }
-        });
-
-        chatRepository.saveAll(messages);
+        var unreadIncoming = messages.stream()
+                .filter(msg -> currentUserId.equals(msg.getReceiverId()) && !Boolean.TRUE.equals(msg.getIsRead()))
+                .toList();
+        if (!unreadIncoming.isEmpty()) {
+            unreadIncoming.forEach(msg -> msg.setIsRead(true));
+            chatRepository.saveAll(unreadIncoming);
+        }
 
         return ResponseEntity.ok(Map.of("message", "Read successfully"));
     }

@@ -58,6 +58,7 @@ public class AdminController {
 
     @GetMapping("/stats")
     public ResponseEntity<?> getStats() {
+        com.travelai.backend.security.ApiSecurity.currentActor().requireAdmin();
         long users = userRepository.count();
         long posts = postRepository.count();
         // Canonical-only: legacy TourBooking/HotelBooking tables never counted (spec D12).
@@ -65,8 +66,9 @@ public class AdminController {
         long tourBookings = canonicalCount("TOUR");
         long hotelBookings = canonicalCount("HOTEL");
         long places = placeRepository.count();
-        long activeSubscribers = countSafe("select count(distinct user_id) from user_subscriptions where status='ACTIVE' and expires_at > now()");
-        long activeCampaigns = countSafe("select count(*) from ad_campaigns where status='ACTIVE' and ends_at > now()");
+        java.sql.Timestamp nowTs = java.sql.Timestamp.from(clock.instant());
+        long activeSubscribers = countSafe("select count(distinct user_id) from user_subscriptions where status='ACTIVE' and expires_at > :now", nowTs);
+        long activeCampaigns = countSafe("select count(*) from ad_campaigns where status='ACTIVE' and ends_at > :now", nowTs);
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("users", users);
@@ -81,9 +83,9 @@ public class AdminController {
         return ResponseEntity.ok(stats);
     }
 
-    private long countSafe(String sql) {
+    private long countSafe(String sql, java.sql.Timestamp nowTs) {
         try {
-            return ((Number) em.createNativeQuery(sql).getSingleResult()).longValue();
+            return ((Number) em.createNativeQuery(sql).setParameter("now", nowTs).getSingleResult()).longValue();
         } catch (Exception ignored) {
             return 0L;
         }
@@ -103,7 +105,7 @@ public class AdminController {
     @GetMapping("/analytics")
     public ResponseEntity<?> analytics() {
         com.travelai.backend.security.ApiSecurity.currentActor().requireAdmin();
-        LocalDate now = LocalDate.now(com.travelai.backend.admin.AnalyticsAggregation.BUSINESS_ZONE);
+        LocalDate now = LocalDate.ofInstant(clock.instant(), com.travelai.backend.admin.AnalyticsAggregation.BUSINESS_ZONE);
         LocalDate from = now.minusMonths(12).plusDays(1);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("stats", analytics.getStats(from, now));

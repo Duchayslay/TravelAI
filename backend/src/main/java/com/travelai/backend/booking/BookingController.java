@@ -25,9 +25,17 @@ public class BookingController {
         return service.calendarHistory(ApiSecurity.actor(request));
     }
 
+    private static String requireKey(String key) {
+        if (key == null || key.isBlank() || key.trim().length() > 128) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "Idempotency-Key hợp lệ (1–128 ký tự) là bắt buộc.");
+        }
+        return key.trim();
+    }
+
     @PutMapping("/bank/cards/{id}")
-    public Map<String,Object> cardStatus(HttpServletRequest request, @PathVariable String id, @RequestBody Map<String,String> input) {
-        return service.cardStatus(ApiSecurity.actor(request), id, input.get("status"));
+    public Map<String,Object> cardStatus(HttpServletRequest request, @PathVariable String id, @RequestBody(required = false) Map<String,String> input) {
+        return service.cardStatus(ApiSecurity.actor(request), id, input == null ? null : input.get("status"));
     }
 
     @GetMapping("/offers")
@@ -58,7 +66,7 @@ public class BookingController {
     @PostMapping("/bank/accounts")
     public Map<String,Object> provisionBank(HttpServletRequest request, @RequestBody BankInput input,
                                           @RequestHeader("Idempotency-Key") String key) {
-        return service.provisionBank(ApiSecurity.actor(request), input, key);
+        return service.provisionBank(ApiSecurity.actor(request), input, requireKey(key));
     }
 
     @GetMapping("/bank")
@@ -79,13 +87,13 @@ public class BookingController {
     @PostMapping("/reviews")
     public Map<String,Object> review(HttpServletRequest request, @RequestBody ReviewInput input,
                                      @RequestHeader("Idempotency-Key") String key) {
-        return service.review(ApiSecurity.actor(request), input, key);
+        return service.review(ApiSecurity.actor(request), input, requireKey(key));
     }
 
     @PostMapping("/reviews/{id}/pay")
     public Map<String,Object> pay(HttpServletRequest request, @PathVariable String id,
                                   @RequestBody PayInput input, @RequestHeader("Idempotency-Key") String key) {
-        return service.pay(ApiSecurity.actor(request), id, input, key);
+        return service.pay(ApiSecurity.actor(request), id, input, requireKey(key));
     }
 
     @GetMapping("/bookings")
@@ -100,19 +108,19 @@ public class BookingController {
 
     @PostMapping("/bookings/{id}/cancel")
     public Map<String,Object> cancel(HttpServletRequest request, @PathVariable String id,
-                                     @RequestBody CancelInput input, @RequestHeader("Idempotency-Key") String key) {
-        return service.cancel(ApiSecurity.actor(request), id, input, key);
+                                     @RequestBody(required = false) CancelInput input, @RequestHeader("Idempotency-Key") String key) {
+        return service.cancel(ApiSecurity.actor(request), id, input, requireKey(key));
     }
 
     @PostMapping("/bookings/{id}/no-show")
     public Map<String,Object> noShow(HttpServletRequest request, @PathVariable String id,
-                                     @RequestBody NoShowInput input, @RequestHeader("Idempotency-Key") String key) {
-        return service.noShow(ApiSecurity.actor(request), id, input, key);
+                                     @RequestBody(required = false) NoShowInput input, @RequestHeader("Idempotency-Key") String key) {
+        return service.noShow(ApiSecurity.actor(request), id, input, requireKey(key));
     }
 
     @PostMapping("/bookings/{id}/correct-no-show")
     public Map<String,Object> correctNoShow(HttpServletRequest request, @PathVariable String id,
-                                          @RequestBody CancelInput input, @RequestHeader("Idempotency-Key") String key) {
-        return service.correctNoShow(ApiSecurity.actor(request), id, input.reason(), key);
+                                          @RequestBody(required = false) CancelInput input, @RequestHeader("Idempotency-Key") String key) {
+        return service.correctNoShow(ApiSecurity.actor(request), id, input == null ? null : input.reason(), requireKey(key));
     }
 }

@@ -39,14 +39,17 @@ public class NotificationController {
     }
 
     @PostMapping
-    public ResponseEntity<?> create(@RequestBody Notification request) {
+    public ResponseEntity<?> create(@RequestBody(required = false) Notification request) {
         ApiSecurity.currentActor().requireAdmin();
+        if (request == null || request.getUserId() == null || request.getTitle() == null || request.getTitle().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Invalid notification payload"));
+        }
         Notification noti = Notification.builder()
                 .userId(request.getUserId())
                 .actorId(request.getActorId())
                 .actorName(request.getActorName())
                 .type(request.getType())
-                .title(request.getTitle())
+                .title(request.getTitle().trim())
                 .message(request.getMessage())
                 .targetId(request.getTargetId())
                 .isRead(false)
@@ -77,19 +80,24 @@ public class NotificationController {
     @PutMapping("/read-all/{userId}")
     public ResponseEntity<?> markAllRead(@PathVariable Long userId) {
         ApiSecurity.currentActor().requireOwner(userId);
-        var list = repository.findByUserIdOrderByCreatedAtDesc(userId);
+        var unread = repository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .filter(n -> !Boolean.TRUE.equals(n.getIsRead()))
+                .toList();
 
-        list.forEach(n -> n.setIsRead(true));
-
-        repository.saveAll(list);
-        if (!list.isEmpty()) publisher.changed(list.get(0));
+        if (!unread.isEmpty()) {
+            unread.forEach(n -> n.setIsRead(true));
+            repository.saveAll(unread);
+            publisher.changed(unread.get(0));
+        }
 
         return ResponseEntity.ok(Map.of("message", "All notifications read"));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<?> delete(@PathVariable Long id) {
-        Notification notification = repository.findById(id).orElseThrow();
+        Notification notification = repository.findById(id)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND, "Notification not found"));
         ApiSecurity.currentActor().requireOwner(notification.getUserId());
         repository.deleteById(id);
         publisher.changed(notification);

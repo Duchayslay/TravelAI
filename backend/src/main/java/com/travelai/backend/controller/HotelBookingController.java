@@ -38,8 +38,8 @@ public class HotelBookingController {
     }
 
     @PostMapping
-    public ResponseEntity<?> create(@RequestBody HotelBooking request) {
-        if (request.getCheckIn() == null || request.getCheckIn().isBlank()) {
+    public ResponseEntity<?> create(@RequestBody(required = false) HotelBooking request) {
+        if (request == null || request.getCheckIn() == null || request.getCheckIn().isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng chọn ngày check-in"));
         }
 
@@ -47,8 +47,8 @@ public class HotelBookingController {
             return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng chọn ngày check-out"));
         }
 
-        LocalDate checkIn = LocalDate.parse(request.getCheckIn());
-        LocalDate checkOut = LocalDate.parse(request.getCheckOut());
+        LocalDate checkIn = LocalDate.parse(request.getCheckIn().trim());
+        LocalDate checkOut = LocalDate.parse(request.getCheckOut().trim());
 
         if (checkIn.isBefore(LocalDate.now())) {
             return ResponseEntity.badRequest().body(Map.of("message", "Không được chọn ngày check-in trong quá khứ"));
@@ -68,9 +68,13 @@ public class HotelBookingController {
 
         long nights = ChronoUnit.DAYS.between(checkIn, checkOut);
 
+        double rawPrice = request.getPrice() == null ? 0.0 : request.getPrice();
+        if (rawPrice < 0 || (request.getUnitPrice() != null && request.getUnitPrice() < 0)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Giá đặt phòng không hợp lệ"));
+        }
         double unitPrice = request.getUnitPrice() != null && request.getUnitPrice() > 0
                 ? request.getUnitPrice()
-                : request.getPrice() / rooms / nights;
+                : rawPrice / rooms / nights;
 
         HotelBooking booking = HotelBooking.builder()
                 .userId(request.getUserId())
@@ -108,16 +112,20 @@ public class HotelBookingController {
     @PutMapping("/{id}")
     public ResponseEntity<?> update(
             @PathVariable Long id,
-            @RequestBody HotelBooking request
+            @RequestBody(required = false) HotelBooking request
     ) {
         HotelBooking booking = repository.findById(id).orElse(null);
 
         if (booking == null) {
             return ResponseEntity.badRequest().body(Map.of("message", "Hotel booking not found"));
         }
+        if (request == null || request.getCheckIn() == null || request.getCheckIn().isBlank()
+                || request.getCheckOut() == null || request.getCheckOut().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Vui lòng chọn ngày check-in và check-out"));
+        }
 
-        LocalDate checkIn = LocalDate.parse(request.getCheckIn());
-        LocalDate checkOut = LocalDate.parse(request.getCheckOut());
+        LocalDate checkIn = LocalDate.parse(request.getCheckIn().trim());
+        LocalDate checkOut = LocalDate.parse(request.getCheckOut().trim());
 
         if (checkIn.isBefore(LocalDate.now())) {
             return ResponseEntity.badRequest().body(Map.of("message", "Không được chọn ngày check-in trong quá khứ"));
@@ -127,19 +135,30 @@ public class HotelBookingController {
             return ResponseEntity.badRequest().body(Map.of("message", "Check-out phải sau check-in"));
         }
 
+        int baseRooms = booking.getRooms() == null || booking.getRooms() < 1 ? 1 : booking.getRooms();
+        int baseGuests = booking.getGuests() == null || booking.getGuests() < 1 ? 1 : booking.getGuests();
         int rooms = request.getRooms() == null || request.getRooms() < 1
-                ? booking.getRooms()
+                ? baseRooms
                 : request.getRooms();
 
         int guests = request.getGuests() == null || request.getGuests() < 1
-                ? booking.getGuests()
+                ? baseGuests
                 : request.getGuests();
 
         long nights = ChronoUnit.DAYS.between(checkIn, checkOut);
+        long prevNights = 1L;
+        if (booking.getCheckIn() != null && booking.getCheckOut() != null) {
+            try {
+                prevNights = Math.max(1L, ChronoUnit.DAYS.between(LocalDate.parse(booking.getCheckIn()), LocalDate.parse(booking.getCheckOut())));
+            } catch (Exception ignored) {
+                prevNights = 1L;
+            }
+        }
 
+        double basePrice = booking.getPrice() == null ? 0.0 : booking.getPrice();
         double unitPrice = booking.getUnitPrice() != null && booking.getUnitPrice() > 0
                 ? booking.getUnitPrice()
-                : booking.getPrice() / booking.getRooms();
+                : basePrice / baseRooms / prevNights;
 
         booking.setRooms(rooms);
         booking.setGuests(guests);
